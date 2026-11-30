@@ -9,8 +9,8 @@ import { el } from "./util";
 import { isMac, keys } from "./platform";
 
 export interface FormatContext {
-  /** Style of the active cell (and whether it's in the frozen header row). */
-  active(): { style: Style; header: boolean; shown: string } | null;
+  /** Style of the active cell. */
+  active(): { style: Style; shown: string } | null;
   apply(patch: (s: Style) => Style, label: string): void;
   theme(): "light" | "dark" | "dusk";
   /** Merge the selection, or unmerge it if it already holds merges. */
@@ -132,8 +132,8 @@ export class FormatBar {
     /* Text style */
     const toggle = (key: "b" | "i" | "u" | "s", label: string) => () => {
       const a = c.active();
-      const on = a ? !!(a.style[key] ?? (key === "b" && a.header)) : false;
-      c.apply((s) => ({ ...s, [key]: on ? (key === "b" && a?.header ? false : undefined) : true }), label);
+      const on = a ? !!a.style[key] : false;
+      c.apply((s) => ({ ...s, [key]: on ? undefined : true }), label);
     };
     const text = [
       t("b", toolButton({ icon: "bold", title: keys("Bold (Ctrl+B)"), onClick: toggle("b", "Bold") })),
@@ -236,7 +236,7 @@ export class FormatBar {
     if (!enabled || !a) return;
     const s = a.style;
     const theme = this.ctx.theme();
-    this.t.b.set({ on: !!(s.b ?? a.header) });
+    this.t.b.set({ on: !!s.b });
     this.t.i.set({ on: !!s.i });
     this.t.u.set({ on: !!s.u });
     this.t.s.set({ on: !!s.s });

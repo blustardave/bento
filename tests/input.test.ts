@@ -2,6 +2,7 @@
 import "./dom";
 import { WheelZoom, SCROLL_TAIL_MS } from "../src/wheelzoom";
 import { isAltGr, cmdKey, isMac } from "../src/platform";
+import { sameClipText } from "../src/grid";
 
 let fails = 0;
 function eq(a: unknown, b: unknown, msg: string) {
@@ -45,6 +46,11 @@ for (const mac of [false, true]) {
   eq([isAltGr(k("-")), isAltGr(k("a")), isAltGr(new KeyboardEvent("keydown", { key: "\\", ctrlKey: true }))], [false, false, false], "real Ctrl+Alt shortcuts and Ctrl+\\ still work");
   eq([cmdKey({ ctrlKey: true, metaKey: false }), cmdKey({ ctrlKey: false, metaKey: true })], isMac ? [false, true] : [true, false], isMac ? "⌘ is the shortcut key on a Mac" : "Ctrl is the shortcut key off a Mac");
 }
+
+/* Bento's own copy is recognised on paste whatever line endings the clipboard gives back (a Mac turns CRLF into LF). */
+eq(sameClipText("a\tb\r\nc\td", "a\tb\nc\td"), true, "CRLF copy, LF paste (Mac)");
+eq(sameClipText("a\tb\r\nc\td", "a\tb\r\nc\td\r\n"), true, "trailing newline added");
+eq(sameClipText("a\tb", "a\tc"), false, "different text isn't ours");
 
 console.log(fails ? `${fails} INPUT FAILURE(S)` : "INPUT PASS");
 if (fails) process.exit(1);

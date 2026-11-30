@@ -50,7 +50,7 @@ export class App {
       const d = this.active;
       if (!d) return null;
       const r = d.dataRow(d.sel.ar);
-      return { style: d.style(r, d.sel.ac), header: d.freezeHeader && r === 0, shown: d.display(r, d.sel.ac) };
+      return { style: d.style(r, d.sel.ac), shown: d.display(r, d.sel.ac) };
     },
     apply: (patch, label) => this.applyFormat(patch, label),
     theme: () => { const t = document.documentElement.dataset.theme; return t === "dusk" ? "dusk" : t === "dark" ? "dark" : "light"; },
@@ -81,7 +81,7 @@ export class App {
       onRender: () => this.objects?.render(),
       onDropdown: (r, c, x, y) => this.dropdownMenu(r, c, x, y),
       onPasteImage: (f) => this.insertImageFile(f, "over"),
-      onPasteValues: () => this.clipboardPaste("values"),
+      onPastePlain: () => this.clipboardPaste("plain"),
     });
     this.objects = new ObjectLayer(this.grid, {
       doc: () => this.active,
@@ -1461,7 +1461,7 @@ export class App {
         ["Undo", keys("Ctrl+Z")], ["Redo", keys("Ctrl+Y")],
       ]],
       ["Clipboard", [
-        ["Copy", keys("Ctrl+C")], ["Cut", keys("Ctrl+X")], ["Paste", keys("Ctrl+V")], ["Paste values only", keys("Ctrl+Shift+V")],
+        ["Copy", keys("Ctrl+C")], ["Cut", keys("Ctrl+X")], ["Paste", keys("Ctrl+V")], ["Paste without formatting", keys("Ctrl+Shift+V")],
         ["Move cells", "~Drag the selection's edge"], ["Copy cells", keys("~Ctrl-drag the edge")],
       ]],
       ["Moving around", [
@@ -1574,9 +1574,9 @@ export class App {
       { label: "Copy", key: keys("Ctrl+C"), action: () => this.clipboardWrite(this.grid.copy()) },
       { label: "Paste", key: keys("Ctrl+V"), action: () => this.clipboardPaste() },
       { label: "Paste special", children: [
-        { label: "Values only", key: keys("Ctrl+Shift+V"), action: () => this.clipboardPaste("values") },
+        { label: "Without formatting", key: keys("Ctrl+Shift+V"), action: () => this.clipboardPaste("plain") },
+        { label: "Values only", action: () => this.clipboardPaste("values") },
         { label: "Formatting only", action: () => this.clipboardPaste("format") },
-        { label: "Without formatting", action: () => this.clipboardPaste("plain") },
         "sep",
         { label: "Transposed", action: () => this.clipboardPaste("transpose") },
       ] },
@@ -2394,9 +2394,8 @@ export class App {
         const key = k === "b" ? "b" : k === "i" ? "i" : "u";
         const r = d.dataRow(d.sel.ar);
         const st = d.style(r, d.sel.ac);
-        const header = d.freezeHeader && r === 0;
-        const on = !!(st[key] ?? (key === "b" && header));
-        this.applyFormat((s) => ({ ...s, [key]: on ? (key === "b" && header ? false : undefined) : true }), key === "b" ? "Bold" : key === "i" ? "Italic" : "Underline");
+        const on = !!st[key];
+        this.applyFormat((s) => ({ ...s, [key]: on ? undefined : true }), key === "b" ? "Bold" : key === "i" ? "Italic" : "Underline");
       }
       else if (d && e.altKey && e.shiftKey && (e.key === "%" || e.code === "Digit5")) {
         e.preventDefault();
