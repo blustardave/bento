@@ -810,6 +810,9 @@ export class Grid {
       ctx.fillRect(x1 - T, y0, T, y1 - y0);
     };
     const main = selRect(d.sel);
+    // While dragging out a selection, only the tint and the active cell show
+    // (like Sheets); the outline and fill handle appear on release.
+    const dragging = this.drag?.kind === "cells" || this.drag?.kind === "cols" || this.drag?.kind === "rows";
     const am = this.mergeAt(d.sel.ar, d.sel.ac);
     const active: Rect = am ?? { r0: d.sel.ar, c0: d.sel.ac, r1: d.sel.ar, c1: d.sel.ac };
     const single = main.r0 === active.r0 && main.r1 === active.r1 && main.c0 === active.c0 && main.c1 === active.c1;
@@ -820,7 +823,7 @@ export class Grid {
       ctx.clip();
       ctx.fillStyle = k.accent;
       for (const e of d.sel.extra ?? []) outline(e, L);
-      if (!single) outline(main, L);
+      if (!single && !dragging) outline(main, L);
       if (!this.editing) outline(active, 2);
       ctx.restore();
     }
@@ -1831,7 +1834,9 @@ export class Grid {
   /** Where the fill handle sits (bottom-right of the selection), or null if hidden. */
   private fillHandlePos(): { x: number; y: number } | null {
     const d = this.doc;
-    if (!d || this.editing || d.loading !== null || this.drag?.kind === "fill" || d.sel.extra?.length) return null;
+    if (!d || this.editing || d.loading !== null || d.sel.extra?.length) return null;
+    const k = this.drag?.kind;
+    if (k === "fill" || k === "cells" || k === "cols" || k === "rows") return null; // see drawSelectionOverlay
     const s = selRect(d.sel);
     const b = this.cellBox(s.r1, s.c1);
     const x = b.x + b.w - this.lw, y = b.y + b.h - this.lw;
@@ -2819,6 +2824,8 @@ export class Grid {
         requestAnimationFrame(() => { if (!this.drag) this.hoverCursor(p.x, p.y); });
       }
       if (drag?.kind === "reorder") this.endReorder(drag, e.type === "pointerup");
+      // Dragging a selection hid its outline and fill handle: draw them now.
+      if (drag?.kind === "cells" || drag?.kind === "cols" || drag?.kind === "rows") { this.drag = null; this.invalidate(); }
       if (drag?.kind === "resize" && this.doc) { this.doc.remeasureAll(); this.doc.commitWidths(drag.before, "Resize column"); this.hooks.onChange(); }
       if (drag?.kind === "move") {
         const t = this.moveTarget;

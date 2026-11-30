@@ -174,8 +174,11 @@ input, textarea { font: inherit; color: inherit; }
 .drag-fill { flex: 1; align-self: stretch; }
 
 .winctl { display: flex; gap: 2px; margin: 0 6px 0 8px; }
-/* Mac: the system draws the traffic lights at the top left. */
-.mac #titlebar { padding-left: 78px; }
+/* Mac: the system draws the traffic lights at the top left (centred on the
+   bar by trafficLightPosition in tauri.macos.conf.json). The logo sits a
+   little smaller and further off, so it doesn't read as a fourth light. */
+.mac #titlebar { padding-left: 86px; }
+.mac .logo-btn svg { width: 16px; height: 16px; }
 .mac .winctl { display: none; }
 .mac #theme-toggle { margin-right: 8px; }
 .winctl button {
