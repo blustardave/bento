@@ -78,10 +78,23 @@ interface Editing { r: number; c: number; mode: "replace" | "edit" }
 
 /** Internal clipboard: lets formulas survive copy/paste inside Bento. */
 let lastCopy: {
+  /** Also written to the clipboard (CLIP_TYPE), to recognise this copy when it's pasted. */
+  id: string;
+  /** Which copied columns were hidden (when whole columns were copied). */
+  hiddenCols?: number[];
   tsv: string; raw: string[][]; values: string[][]; styles: Style[][]; rows: number[]; c: number; widths?: number[]; heights?: (number | undefined)[];
   /** Set by Cut: the cells move when pasted (if nothing on the sheet changed in between). */
   cut?: { doc: Doc; version: number; rect: Rect };
 } | null = null;
+
+/**
+ * Private clipboard type carrying the id of Bento's last copy. Recognising a
+ * paste as Bento's own by its text alone is fragile (the system clipboard may
+ * hand text back changed: line endings, trailing blanks), so the id decides
+ * whenever the paste comes with it.
+ */
+const CLIP_TYPE = "application/x-bento-clip";
+let copyCount = 0;
 
 /** Same clipboard text, whatever the line endings and trailing newline. */
 export function sameClipText(a: string, b: string): boolean {
@@ -2410,23 +2423,37 @@ export class Grid {
       styles.push(st);
     }
     const tsv = toTSV(shown);
-    lastCopy = { tsv, raw, values, styles, rows, c: s.c0 };
-    // Whole columns/rows bring their size along when pasted onto whole columns/rows.
-    if (this.isWholeCols(s) && !this.isWholeRows(s)) lastCopy.widths = Array.from({ length: s.c1 - s.c0 + 1 }, (_, j) => d.width(s.c0 + j));
+    lastCopy = { id: `${Date.now().toString(36)}-${++copyCount}`, tsv, raw, values, styles, rows, c: s.c0 };
+    // Whole columns/rows bring their size along when pasted onto whole columns/rows
+    // (a hidden column keeps its real width, and stays hidden).
+    if (this.isWholeCols(s) && !this.isWholeRows(s)) {
+      lastCopy.widths = Array.from({ length: s.c1 - s.c0 + 1 }, (_, j) => d.widths.get(s.c0 + j) ?? DEFAULT_WIDTH);
+      lastCopy.hiddenCols = lastCopy.widths.map((_, j) => j).filter((j) => d.hidden.has(s.c0 + j));
+    }
     if (this.isWholeRows(s) && !this.isWholeCols(s)) lastCopy.heights = rows.map((r) => d.manualHeight(r));
     // Like Excel and Sheets, cut cells stay put (outlined) until pasted.
     if (cut) { lastCopy.cut = { doc: d, version: d.version, rect: s }; this.invalidate(); }
     return tsv;
   }
 
-  paste(text: string, mode: PasteMode = "normal") {
+  private writeClip(dt: DataTransfer | null, text: string) {
+    dt?.setData("text/plain", text);
+    try { if (lastCopy) dt?.setData(CLIP_TYPE, lastCopy.id); } catch { /* custom types unsupported: the text still works */ }
+  }
+
+  /** Bento's copy id that came with a paste event, if any (see CLIP_TYPE). */
+  static clipId(dt: DataTransfer | null): string {
+    try { return dt?.getData(CLIP_TYPE) ?? ""; } catch { return ""; }
+  }
+
+  paste(text: string, mode: PasteMode = "normal", clipId = "") {
     const d = this.doc;
     if (!d) return;
     // Is this what Bento last copied? Compare ignoring line endings: Bento
     // writes CRLF, but a Mac's clipboard hands it back with LF, which used to
     // make every paste on a Mac look like it came from another app (so the
     // formatting, formulas and column widths were dropped).
-    let internal = lastCopy && sameClipText(lastCopy.tsv, text) ? lastCopy : null;
+    let internal = lastCopy && (clipId ? clipId === lastCopy.id : sameClipText(lastCopy.tsv, text)) ? lastCopy : null;
     // A cut that's still current moves the cells (only a plain paste can).
     const cut = internal?.cut && internal.cut.doc === d && internal.cut.version === d.version && mode === "normal" ? internal : null;
     if (mode === "format" && !internal) { this.hooks.onNotice?.("Formatting can only be pasted from cells copied in Bento"); return; }
@@ -2488,6 +2515,12 @@ export class Grid {
         internal.widths.forEach((w, j) => d.widths.set(s.c0 + j, w));
         d.remeasureAll();
         d.commitWidths(before, "Paste column widths");
+        const cols = internal.widths.map((_, j) => s.c0 + j);
+        const hide = new Set((internal.hiddenCols ?? []).map((j) => s.c0 + j));
+        if (cols.some((c) => d.hidden.has(c) !== hide.has(c))) {
+          d.setColumnsHidden(cols.filter((c) => !hide.has(c)), false);
+          if (hide.size) d.setColumnsHidden([...hide], true);
+        }
       }
       if (internal.heights && (this.isWholeRows(s) || (single && s.c0 === 0))) {
         const byH = new Map<number | null, number[]>();
@@ -2918,12 +2951,12 @@ export class Grid {
     this.sink.addEventListener("copy", (e) => {
       const t = this.copy();
       e.preventDefault();
-      if (t !== null) e.clipboardData?.setData("text/plain", t);
+      if (t !== null) this.writeClip(e.clipboardData, t);
     });
     this.sink.addEventListener("cut", (e) => {
       const t = this.copy(true);
       e.preventDefault();
-      if (t !== null) e.clipboardData?.setData("text/plain", t);
+      if (t !== null) this.writeClip(e.clipboardData, t);
     });
     this.sink.addEventListener("paste", (e) => {
       e.preventDefault();
@@ -2934,7 +2967,7 @@ export class Grid {
       // of the copied cells on the clipboard alongside the data, and the data
       // is what's wanted. A picture is pasted only when there's no text.
       const t = e.clipboardData?.getData("text/plain");
-      if (t) { this.paste(t, mode); return; }
+      if (t) { this.paste(t, mode, Grid.clipId(e.clipboardData)); return; }
       const pic = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith("image/"));
       if (pic && this.hooks.onPasteImage) this.hooks.onPasteImage(pic);
     });
