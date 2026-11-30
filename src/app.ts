@@ -922,7 +922,10 @@ export class App {
         shelf.append(b);
       }
     } else shelf.append(el("div", { class: "drop", text: "Or drop a file here" }));
-    box.append(el("div", { class: "welcome" }, el("div", { class: "bento-box" }, blank, open, shelf)));
+    box.append(el("div", { class: "welcome" },
+      el("div", { class: "wordmark" }, svg(LOGO, 22), el("span", { text: "Bento" })),
+      el("div", { class: "bento-box" }, blank, open, shelf),
+    ));
   }
 
   private renderLoading() {
@@ -2457,14 +2460,17 @@ export class App {
 }
 
 
+const LOGO = `<rect x="2" y="2" width="20" height="20" rx="5" fill="#d97757"/><rect x="5.2" y="5.2" width="6.2" height="13.6" rx="1.6" fill="#fbf9f4"/><rect x="12.6" y="5.2" width="6.2" height="6.2" rx="1.6" fill="#fbf9f4"/><rect x="12.6" y="12.6" width="6.2" height="6.2" rx="1.6" fill="#fbf9f4" opacity=".55"/>`;
+
 /** A few empty cells with one selected: the picture on the "New sheet" compartment. */
 function newSheetArt(): SVGElement {
   let lines = "";
-  // Inner lines only: the compartment's own edges close the outer cells.
-  for (let x = 50; x < 200; x += 50) lines += `<path d="M${x} 0V140"/>`;
-  for (let y = 22; y < 140; y += 22) lines += `<path d="M0 ${y}H200"/>`;
+  // Drawn at the compartment's own size (about 324×300) in cells the shape
+  // of real ones; inner lines only, so its edges close the outer cells.
+  for (let x = 81; x < 324; x += 81) lines += `<path d="M${x} 0V300"/>`;
+  for (let y = 32; y < 300; y += 32) lines += `<path d="M0 ${y}H324"/>`;
   const wrap = document.createElement("span");
-  wrap.innerHTML = `<svg class="art" viewBox="0 0 200 140" preserveAspectRatio="xMinYMin slice" aria-hidden="true"><g class="lines">${lines}</g><rect class="sel" x="50" y="44" width="50" height="22" rx="1"/><circle class="handle" cx="100" cy="66" r="2.2"/></svg>`;
+  wrap.innerHTML = `<svg class="art" viewBox="0 0 324 300" preserveAspectRatio="xMinYMin slice" aria-hidden="true"><g class="lines">${lines}</g><rect class="sel" x="81" y="64" width="81" height="32" rx="1"/><circle class="handle" cx="162" cy="96" r="2.6"/></svg>`;
   return wrap.firstElementChild as SVGElement;
 }
 
