@@ -339,8 +339,8 @@ svg.ms { fill: currentColor !important; stroke: none !important; }
   z-index: 3;
   margin: 0;
   /* Sits exactly over the cell, like the selection outline it replaces:
-     same edge, the sheet's own background, no drop shadow; just a faint
-     halo so it reads as "editing" rather than "selected". */
+     same edge, the sheet's own background, no drop shadow; a soft accent
+     ring around it (like Google Sheets) says "editing" rather than "selected". */
   border: 2px solid var(--accent);
   border-radius: 1px;
   background: var(--bg);
@@ -351,7 +351,8 @@ svg.ms { fill: currentColor !important; stroke: none !important; }
   padding: 3px 7px;
   line-height: 18px;
   white-space: pre;
-  box-shadow: 0 0 0 2px var(--accent-soft);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 32%, transparent);
   user-select: text;
 }
 #keysink {
