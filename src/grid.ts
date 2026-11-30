@@ -2175,7 +2175,8 @@ export class Grid {
       const px = 13 * z;
       es.font = `${px}px "Cascadia Mono", "Cascadia Code", Consolas, "SF Mono", Menlo, "Courier New", monospace`;
       es.lineHeight = Math.round(px * 1.45) + "px";
-      es.padding = `${Math.max(2, Math.round((this.rh - px * 1.45) / 2) - 2)}px ${this.pad - 1}px`;
+      es.padding = `${Math.max(0, Math.round((this.rh - px * 1.45) / 2))}px ${this.pad - 1}px`;
+      es.background = "";
       es.color = "";
       es.textDecoration = "none";
       es.textAlign = "left";
@@ -2186,7 +2187,9 @@ export class Grid {
       const px = ptToPx(s.size ?? DEFAULT_SIZE) * z;
       es.font = this.cellFont(s, e.r === 0 && d.freezeHeader);
       es.lineHeight = Math.round(px * 1.35) + "px";
-      es.padding = `${Math.max(2, Math.round((this.rh - px * 1.35) / 2) - 2)}px ${this.pad - 1}px`;
+      es.padding = `${Math.max(0, Math.round((this.rh - px * 1.35) / 2))}px ${this.pad - 1}px`;
+      // The cell's own fill, so typing doesn't flash a different colour.
+      es.background = resolveColor(s.fill, this.theme) ?? "";
       es.color = resolveColor(s.color, this.theme) ?? "";
       es.textDecoration = [s.u ? "underline" : "", s.s ? "line-through" : ""].join(" ").trim() || "none";
       es.textAlign = s.ha === "c" ? "center" : s.ha === "r" ? "right" : "left";
@@ -2350,9 +2353,12 @@ export class Grid {
       width = clamp(Math.ceil(tw + this.pad * 2 + 14), cw + 3, Math.max(cw + 3, this.w - x - 16));
       nlines = lines.length;
     }
-    const height = Math.max(ch + 3, nlines * lh + 10);
+    // One line fills the cell exactly (the padding centres it there);
+    // each extra line grows the box by a line.
+    const height = ch + 2 + Math.max(0, nlines - 1) * lh;
     Object.assign(this.editor.style, {
-      left: x - 2 + "px", top: y - 2 + "px", width: width + "px", height: height + "px",
+      // Same edges as the selection outline (2px, centred on the grid lines).
+      left: x - 1 + "px", top: y - 1 + "px", width: width - 1 + "px", height: height + "px",
     });
     this.paintFormula();
   }

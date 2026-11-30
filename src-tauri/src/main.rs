@@ -256,6 +256,44 @@ fn restart_app(app: tauri::AppHandle) {
     app.restart();
 }
 
+/// Show the main window and bring Bento to the front. The window starts
+/// hidden (so it never flashes half-drawn) and the page asks for this once
+/// it's painted. On a Mac, showing a window doesn't make the app active, so
+/// it would open behind whatever you were using until you clicked the Dock.
+#[tauri::command]
+fn reveal_window(app: tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        bring_to_front(&app);
+        let _ = w.set_focus();
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn bring_to_front(app: &tauri::AppHandle) {
+    let _ = app.run_on_main_thread(|| {
+        use objc2::runtime::AnyObject;
+        use objc2::{msg_send, sel, MainThreadMarker};
+        use objc2_app_kit::NSApplication;
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        let ns_app = NSApplication::sharedApplication(mtm);
+        let obj: &AnyObject = &ns_app;
+        // macOS 14+ has `activate` (and mostly ignores the old call); older
+        // versions only have activateIgnoringOtherApps:.
+        let modern: bool = unsafe { msg_send![obj, respondsToSelector: sel!(activate)] };
+        if modern {
+            let _: () = unsafe { msg_send![obj, activate] };
+        } else {
+            #[allow(deprecated)]
+            ns_app.activateIgnoringOtherApps(true);
+        }
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+fn bring_to_front(_app: &tauri::AppHandle) {}
+
 /* ---------------------------- launching ---------------------------- */
 
 /// Files the OS asked us to open before the UI was listening. On Windows
@@ -368,6 +406,7 @@ fn main() {
             let _ = app.emit("open-files", files);
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.unminimize();
+                bring_to_front(app);
                 let _ = w.set_focus();
             }
         }))
@@ -402,7 +441,7 @@ fn main() {
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_secs(4));
                     if !w.is_visible().unwrap_or(true) {
-                        let _ = w.show();
+                        reveal_window(w.app_handle().clone());
                     }
                 });
             }
@@ -412,6 +451,7 @@ fn main() {
             read_file,
             write_file,
             launch_files,
+            reveal_window,
             recovery_dir,
             list_recovery,
             remove_file,
@@ -442,6 +482,7 @@ fn main() {
                         drop(pending);
                         let _ = _app.emit("open-files", files);
                         if let Some(w) = _app.get_webview_window("main") {
+                            bring_to_front(_app);
                             let _ = w.set_focus();
                         }
                     } else {
@@ -463,6 +504,7 @@ fn main() {
                     if let Some(w) = _app.get_webview_window("main") {
                         let _ = w.unminimize();
                         let _ = w.show();
+                        bring_to_front(_app);
                         let _ = w.set_focus();
                     }
                 }
