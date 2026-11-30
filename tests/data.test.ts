@@ -2,6 +2,7 @@
 import "./dom";
 import { Doc, Book } from "../src/doc";
 import { looksLikeHeader } from "../src/csv";
+import { applyNumFmt } from "../src/format";
 import { parseNum, maxOf } from "../src/util";
 import { defineName } from "../src/formulatools";
 import { FindPanel } from "../src/find";
@@ -129,6 +130,24 @@ const sheets = () => {
   eq(looksLikeHeader([["Ann", "Leeds"], ["Bob", "Leeds"], ["Ann", "York"]], num), false, "values that recur below are data");
   eq(looksLikeHeader([["2026-01-01", "x"], ["2026-01-02", "y"]], num), false, "dates aren't headings");
   eq(looksLikeHeader([["only"]], num), false, "one row");
+  eq(looksLikeHeader([["Ann", "Smith"], ["Bob", "Jones"], ["Cat", "Brown"]], num), false, "a plain list of names isn't headed");
+  eq(looksLikeHeader([["Region", "2023", "2024"], ["North", "5", "6"], ["South", "7", "8"]], num), true, "year headings");
+  eq(looksLikeHeader([["Contact", "Reached"], ["ann@x.com", "a1"], ["bob@y.org", "b2"]], num), true, "words over emails/codes");
+  eq(looksLikeHeader([["first_name", "last_name"], ["Ann", "Smith"], ["Bob", "Jones"]], num), true, "snake_case field names");
+  eq(looksLikeHeader([["2023", "2024"], ["5", "6"]], num), false, "only years isn't enough");
+}
+
+/* ---- Times typed as text work in formulas, sort, and format ---- */
+{
+  const d = new Doc("t", null);
+  d.load([["9:30", "=A1*24", "=HOUR(A1)", "9:30 pm", "=D1-A1", "30/11/2026 14:05", "=HOUR(F1)"]]);
+  eq([1, 2, 4, 6].map((c) => d.display(0, c)), ["9.5", "9", "0.5", "14"], "times in formulas");
+  eq([applyNumFmt("0.75", { k: "time" }), applyNumFmt("9:05:07 am", { k: "time", time: "hms" }), applyNumFmt("2026-11-30 21:15", { k: "time", time: "dt" }), applyNumFmt("soon", { k: "time" })],
+    ["18:00", "09:05:07", "2026-11-30 21:15", "soon"], "time formats");
+  const s = new Doc("s", null);
+  s.load([["t"], ["10:00"], ["9:30"], ["23:59"], ["0:15"]]);
+  s.sortRange(1, 4, 0, 0, 0, false);
+  eq([1, 2, 3, 4].map((r) => s.raw(r, 0)), ["0:15", "9:30", "10:00", "23:59"], "times sort as times");
 }
 
 /* ---- Find & Replace never rewrites a formula by its answer ---- */

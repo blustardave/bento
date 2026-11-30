@@ -77,6 +77,10 @@ export class FormatBar {
           { label: "Date (day first)", key: "28/11/2026", checked: is("date", (f) => f.date === "dmy"), action: set("Date format", { k: "date", date: "dmy" }) },
           { label: "Date (month first)", key: "11/28/2026", checked: is("date", (f) => f.date === "mdy"), action: set("Date format", { k: "date", date: "mdy" }) },
           { label: "Date (long)", key: "28 Nov 2026", checked: is("date", (f) => f.date === "long"), action: set("Date format", { k: "date", date: "long" }) },
+          "sep",
+          { label: "Time", key: "14:05", checked: is("time", (f) => (f.time ?? "hm") === "hm"), action: set("Time format", { k: "time", time: "hm" }) },
+          { label: "Time with seconds", key: "14:05:30", checked: is("time", (f) => f.time === "hms"), action: set("Time format", { k: "time", time: "hms" }) },
+          { label: "Date and time", key: "2026-11-28 14:05", checked: is("time", (f) => f.time === "dt"), action: set("Date and time format", { k: "time", time: "dt" }) },
         ], r.left, r.bottom + 4, () => b.classList.remove("open"));
       } })),
     ];
@@ -177,7 +181,7 @@ export class FormatBar {
     if (!a) return;
     const startDp = a.style.nf?.dp ?? shownDecimals(a.shown);
     this.ctx.apply((s) => {
-      const n = s.nf && s.nf.k !== "date" && s.nf.k !== "text" ? s.nf : { k: "num" as const };
+      const n = s.nf && s.nf.k !== "date" && s.nf.k !== "time" && s.nf.k !== "text" ? s.nf : { k: "num" as const };
       const dp = Math.max(0, Math.min(10, (n.dp ?? startDp) + dir));
       return { ...s, nf: { ...n, dp } };
     }, dir > 0 ? "More decimals" : "Fewer decimals");

@@ -32,6 +32,9 @@ import { WheelZoom } from "./wheelzoom";
 type Theme = "system" | "light" | "dusk" | "dark";
 const $ = (id: string) => document.getElementById(id)!;
 
+/** CSV write settings picked in the export / reopen dialog. */
+type CsvOpts = { delim: Delimiter; encoding: Encoding; bom: boolean; eol: LineEnding; formulas?: "values" | "formulas" };
+
 export class App {
   docs: Doc[] = [];
   active: Doc | null = null;
@@ -405,8 +408,10 @@ export class App {
     return true;
   }
 
-  /** Files this sheet already said "yes, save as plain CSV" for (this session). */
-  private csvLossOk = new WeakSet<Book>();
+  /** What each sheet already said "yes, save as plain CSV anyway" to (this session). */
+  private csvLossOk = new WeakMap<Book, string>();
+  /** Last CSV export settings per sheet. */
+  private exportOpts = new WeakMap<Doc, CsvOpts>();
 
   /** Save an opened CSV back to itself. "bento" means: save a .bento copy instead. */
   private async saveCsvInPlace(doc: Doc): Promise<"saved" | "cancel" | "bento"> {
@@ -414,14 +419,18 @@ export class App {
     if (doc.hasFormatting()) lost.push(doc.objects.length ? "formatting, charts and pictures" : "formatting");
     if (doc.merges.length) lost.push("merged cells");
     if (doc.book.names.size) lost.push("named ranges");
-    if (lost.length && !this.csvLossOk.has(doc.book)) {
-      const formulas = doc.hasFormulas() ? (doc.saveFormulasAs === "formulas" ? " Formulas are saved as text." : " Formulas are saved as their results.") : "";
+    // Formulas written as their results are gone from the file for good, so that's a loss too.
+    if (doc.saveFormulasAs !== "formulas" && doc.hasFormulas()) lost.push("formulas (only their results are saved)");
+    const key = lost.join("|");
+    const ok = this.csvLossOk.get(doc.book) ?? "";
+    // Ask again if something new would be lost since the last "yes".
+    if (lost.length && !lost.every((l) => ok.split("|").includes(l))) {
       const choice = await modal(`Save ${doc.name} as plain CSV?`,
-        `A CSV only holds the values in this sheet, so the ${lost.join(", ")} won't be kept.${formulas} To keep everything, save a Bento copy instead.`,
+        `A CSV only holds the values in this sheet, so the ${lost.join(", ")} won't be kept. To keep everything, save a Bento copy instead.`,
         [{ label: "Cancel", value: "cancel" as const }, { label: "Save a Bento copy…", value: "bento" as const }, { label: "Save CSV", value: "csv" as const, primary: true }]);
       if (choice === null || choice === "cancel") return "cancel";
       if (choice === "bento") return "bento";
-      this.csvLossOk.add(doc.book);
+      this.csvLossOk.set(doc.book, key);
     }
     try {
       const text = doc.toText(doc.saveFormulasAs !== "formulas");
@@ -448,17 +457,18 @@ export class App {
   async exportCsv(doc: Doc | null = this.active): Promise<boolean> {
     if (!doc || doc.loading !== null) return false;
     if (this.grid.editing && this.active === doc) this.grid.commitEdit();
-    const opts = await this.csvDialog(doc, "export");
+    // Export settings are remembered separately: they mustn't change how
+    // Save writes the CSV this sheet came from.
+    const opts = await this.csvDialog(doc, "export", this.exportOpts.get(doc));
     if (!opts) return false;
-    doc.delim = opts.delim; doc.encoding = opts.encoding; doc.bom = opts.bom; doc.eol = opts.eol;
-    if (opts.formulas) doc.saveFormulasAs = opts.formulas;
+    this.exportOpts.set(doc, opts);
     const base = (doc.path ?? doc.name).replace(/\.[^.\\/]+$/, "");
     const sheetPart = doc.book.sheets.length > 1 ? ` - ${doc.sheetName}` : "";
-    const path = await pickSavePath(base + sheetPart + (doc.delim === "\t" ? ".tsv" : ".csv"), "csv");
+    const path = await pickSavePath(base + sheetPart + (opts.delim === "\t" ? ".tsv" : ".csv"), "csv");
     if (!path) return false;
     try {
-      const text = doc.toText(doc.saveFormulasAs !== "formulas");
-      await writeFile(path, encodeText(text, doc.encoding, doc.bom));
+      const text = doc.toText((opts.formulas ?? "values") !== "formulas", { delim: opts.delim, eol: opts.eol });
+      await writeFile(path, encodeText(text, opts.encoding, opts.bom));
       toast(`Exported ${basename(path)}${doc.hasFormatting() ? " (formatting isn't kept in CSV)" : ""}`);
       return true;
     } catch (e) {
@@ -468,7 +478,8 @@ export class App {
   }
 
   /** Pick CSV settings: for exporting, or for re-reading a CSV that was split wrongly. */
-  private csvDialog(doc: Doc, mode: "export" | "reopen"): Promise<{ delim: Delimiter; encoding: Encoding; bom: boolean; eol: LineEnding; formulas?: "values" | "formulas" } | null> {
+  private csvDialog(doc: Doc, mode: "export" | "reopen", init: Partial<CsvOpts> = {}): Promise<CsvOpts | null> {
+    const cur = { delim: init.delim ?? doc.delim, encoding: init.encoding ?? doc.encoding, bom: init.bom ?? doc.bom, eol: init.eol ?? doc.eol, formulas: init.formulas ?? doc.saveFormulasAs ?? "values" };
     closeMenus();
     return new Promise((resolve) => {
       const select = (label: string, options: [string, string][], value: string) => {
@@ -477,12 +488,12 @@ export class App {
         sel.value = value;
         return { row: el("label", { class: "pref" }, el("span", { text: label }), sel), sel };
       };
-      const delim = select("Separator", [[",", "Comma ( , )"], [";", "Semicolon ( ; )"], ["\t", "Tab"], ["|", "Pipe ( | )"]], doc.delim);
+      const delim = select("Separator", [[",", "Comma ( , )"], [";", "Semicolon ( ; )"], ["\t", "Tab"], ["|", "Pipe ( | )"]], cur.delim);
       const enc = select("Encoding", [["utf-8", "UTF-8"], ["utf-8-bom", "UTF-8 with BOM (best for Excel)"], ["windows-1252", "Windows-1252"], ["utf-16le", "UTF-16 LE"]],
-        doc.encoding === "utf-8" && doc.bom ? "utf-8-bom" : doc.encoding);
-      const eol = select("Line endings", [["\r\n", "Windows (CRLF)"], ["\n", "Mac / Linux (LF)"]], doc.eol);
+        cur.encoding === "utf-8" && cur.bom ? "utf-8-bom" : cur.encoding);
+      const eol = select("Line endings", [["\r\n", "Windows (CRLF)"], ["\n", "Mac / Linux (LF)"]], cur.eol);
       const hasF = mode === "export" && doc.hasFormulas();
-      const formulas = select("Formulas", [["values", "Export the calculated values"], ["formulas", "Keep formulas as text"]], doc.saveFormulasAs ?? "values");
+      const formulas = select("Formulas", [["values", "Export the calculated values"], ["formulas", "Keep formulas as text"]], cur.formulas);
       const ok = el("button", { class: "btn primary", text: mode === "export" ? "Export…" : "Reopen" });
       const cancel = el("button", { class: "btn", text: "Cancel" });
       const box = el("div", { class: "modal prefs", role: "dialog" },
@@ -2158,6 +2169,20 @@ export class App {
 
   private bindChrome() {
     $("toolbar-toggle").append(icon("arrowUp", 18));
+    // In a narrow window the toolbar scrolls sideways (its scrollbar is
+    // hidden): let an ordinary mouse wheel do that, and fade the cut-off edge.
+    const tb = $("toolbar");
+    const edges = () => {
+      const over = tb.scrollWidth - tb.clientWidth;
+      tb.classList.toggle("more-left", over > 1 && tb.scrollLeft > 1);
+      tb.classList.toggle("more-right", over > 1 && tb.scrollLeft < over - 1);
+    };
+    tb.addEventListener("wheel", (e) => {
+      if (e.ctrlKey || e.metaKey || tb.scrollWidth <= tb.clientWidth) return;
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) { tb.scrollLeft += e.deltaY; e.preventDefault(); }
+    }, { passive: false });
+    tb.addEventListener("scroll", edges, { passive: true });
+    new ResizeObserver(edges).observe(tb);
     this.setToolbar(localStorage.getItem("bento.toolbar") !== "hidden");
     $("toolbar-toggle").addEventListener("pointerdown", (e) => e.preventDefault());
     $("toolbar-toggle").addEventListener("click", () => this.setToolbar(document.getElementById("app")!.classList.contains("toolbar-hidden")));

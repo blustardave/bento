@@ -605,6 +605,11 @@ input[type="checkbox"] { accent-color: var(--accent); margin: 0; }
 
 #toolbar { overflow-x: auto; scrollbar-width: none; }
 #toolbar::-webkit-scrollbar { display: none; }
+/* Fade whichever edge has more buttons past it (the right fade finishes
+   before the hide-toolbar button, which sits over the toolbar's end). */
+#toolbar.more-right { mask-image: linear-gradient(to right, #000 calc(100% - 80px), transparent calc(100% - 38px)); }
+#toolbar.more-left { mask-image: linear-gradient(to right, transparent, #000 40px); }
+#toolbar.more-left.more-right { mask-image: linear-gradient(to right, transparent, #000 40px, #000 calc(100% - 80px), transparent calc(100% - 38px)); }
 /* Letter-style buttons share one box with the icons: 16px tall, centred. */
 #toolbar .tb .glyph {
   display: block;

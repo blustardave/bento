@@ -75,7 +75,7 @@ export function cleanImages(v: unknown): Map<string, string> {
 }
 
 const HA = new Set(["l", "c", "r"]), VA = new Set(["t", "m", "b"]), WRAP = new Set(["overflow", "wrap", "clip"]);
-const ROT = new Set(["stack", "up"]), NFK = new Set(["num", "pct", "cur", "date", "text"]), DATEF = new Set(["iso", "dmy", "mdy", "long"]);
+const ROT = new Set(["stack", "up"]), NFK = new Set(["num", "pct", "cur", "date", "time", "text"]), TIMEF = new Set(["hm", "hms", "dt"]), DATEF = new Set(["iso", "dmy", "mdy", "long"]);
 const FONT = /^[A-Za-z0-9 ._-]{1,64}$/;
 
 function cleanNumFmt(v: unknown): NumFmt | undefined {
@@ -87,6 +87,7 @@ function cleanNumFmt(v: unknown): NumFmt | undefined {
   if (typeof n.sep === "boolean") out.sep = n.sep;
   if (typeof n.cur === "string") out.cur = n.cur.slice(0, 8);
   if (DATEF.has(n.date as string)) out.date = n.date as NumFmt["date"];
+  if (TIMEF.has(n.time as string)) out.time = n.time as NumFmt["time"];
   return out;
 }
 

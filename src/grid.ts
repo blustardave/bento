@@ -615,7 +615,7 @@ export class Grid {
     if (s.nf?.k === "text") return { text: raw, err: false, numeric: false };
     const shown = raw.charCodeAt(0) === 61 ? d.display(r, c) : raw;
     const err = raw.charCodeAt(0) === 61 && shown.charCodeAt(0) === 35 && /^#[A-Z0-9/]+[!?A]$/.test(shown);
-    const numeric = !err && (!Number.isNaN(parseNum(shown)) || (s.nf?.k === "date" && applyNumFmt(shown, s.nf) !== shown));
+    const numeric = !err && (!Number.isNaN(parseNum(shown)) || ((s.nf?.k === "date" || s.nf?.k === "time") && applyNumFmt(shown, s.nf) !== shown));
     return { text: err ? shown : applyNumFmt(shown, s.nf), err, numeric };
   }
 

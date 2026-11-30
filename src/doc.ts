@@ -1,7 +1,7 @@
 import { Delimiter, LineEnding, serialize } from "./csv";
 import { Encoding } from "./encoding";
 import { Engine, offsetFormula, remapFormula, renameNameInFormula, renameSheetInFormula, shiftFormula } from "./formula";
-import { Style, isEmptyStyle, parseDate, styleKey } from "./format";
+import { Style, isEmptyStyle, styleKey, textSerial } from "./format";
 import { maxOf, parseNum, pushAll } from "./util";
 
 /** Selection in *display* coordinates (what's on screen, after filtering). */
@@ -244,7 +244,6 @@ export class Doc {
     this.dirtyOverride = false;
     this.keepRows = this.rows.length;
     this.keepCols = this.cols;
-    this.version++;
   }
 
   /** Mark as changed without an undo step (e.g. changing the save format). */
@@ -1138,7 +1137,7 @@ export class Doc {
 
   /* ------------------------------ saving ----------------------------- */
 
-  toText(asValues: boolean): string {
+  toText(asValues: boolean, fmt: { delim?: Delimiter; eol?: LineEnding } = {}): string {
     // Trim empty rows/columns that only exist because someone typed then cleared.
     let rowCount = this.rows.length;
     while (rowCount > this.keepRows && this.rows[rowCount - 1].every((v) => v === "")) rowCount--;
@@ -1158,7 +1157,7 @@ export class Doc {
         return raw.charCodeAt(0) === 61 && this.engine.isNotAFormula(raw) ? raw : this.display(r, c);
       }
       : (r: number, c: number) => this.raw(r, c);
-    return serialize(rowCount, colCount, get, this.delim, this.eol, this.trailingNewline);
+    return serialize(rowCount, colCount, get, fmt.delim ?? this.delim, fmt.eol ?? this.eol, this.trailingNewline);
   }
 
   /** Load parsed rows (from a file). Not undoable. */
@@ -1191,7 +1190,7 @@ export class Doc {
 /** How a cell sorts: blanks last, then numbers (and dates) before text. */
 function sortKey(disp: string): { s: string; n: number; blank: boolean } {
   let n = parseNum(disp);
-  if (Number.isNaN(n) && /\d/.test(disp)) { const dt = parseDate(disp); if (dt) n = (dt.getTime() - Date.UTC(1899, 11, 30)) / 86_400_000; } // as a date serial
+  if (Number.isNaN(n)) n = textSerial(disp) ?? NaN; // dates and times sort by their serial
   return { s: disp, n, blank: disp === "" };
 }
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
