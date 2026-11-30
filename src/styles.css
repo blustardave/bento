@@ -97,7 +97,13 @@ html, body {
   font: 13px/1.4 var(--font-ui);
   -webkit-font-smoothing: antialiased;
   user-select: none;
+  /* An app, not a page: labels (tabs, menus, the status bar) get the arrow,
+     not the text cursor WebKit shows over any text. Places you can type
+     ask for the text cursor themselves, below. */
+  cursor: default;
 }
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="button"]),
+textarea, [contenteditable="true"] { cursor: text; }
 
 button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: default; }
 input, textarea { font: inherit; color: inherit; }

@@ -50,7 +50,7 @@ export class App {
       const d = this.active;
       if (!d) return null;
       const r = d.dataRow(d.sel.ar);
-      return { style: d.style(r, d.sel.ac), header: d.freezeHeader && r === 0, shown: d.display(r, d.sel.ac) };
+      return { style: d.style(r, d.sel.ac), shown: d.display(r, d.sel.ac) };
     },
     apply: (patch, label) => this.applyFormat(patch, label),
     theme: () => { const t = document.documentElement.dataset.theme; return t === "dusk" ? "dusk" : t === "dark" ? "dark" : "light"; },
@@ -2394,9 +2394,8 @@ export class App {
         const key = k === "b" ? "b" : k === "i" ? "i" : "u";
         const r = d.dataRow(d.sel.ar);
         const st = d.style(r, d.sel.ac);
-        const header = d.freezeHeader && r === 0;
-        const on = !!(st[key] ?? (key === "b" && header));
-        this.applyFormat((s) => ({ ...s, [key]: on ? (key === "b" && header ? false : undefined) : true }), key === "b" ? "Bold" : key === "i" ? "Italic" : "Underline");
+        const on = !!st[key];
+        this.applyFormat((s) => ({ ...s, [key]: on ? undefined : true }), key === "b" ? "Bold" : key === "i" ? "Italic" : "Underline");
       }
       else if (d && e.altKey && e.shiftKey && (e.key === "%" || e.code === "Digit5")) {
         e.preventDefault();

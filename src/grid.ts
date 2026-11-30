@@ -13,7 +13,6 @@ const MAX_PX = 15_000_000; // browsers cap element height; beyond this we scale 
 const BASE_PAD = 5;
 const FONT_STACK = '"Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif';
 const BASE_FONT = `13px ${FONT_STACK}`;
-const BASE_FONT_BOLD = `600 13px ${FONT_STACK}`;
 export const ZOOMS = [0.75, 0.9, 1, 1.1, 1.25, 1.5, 2];
 
 const NO_STYLE: Style = {};
@@ -82,6 +81,12 @@ let lastCopy: {
   /** Set by Cut: the cells move when pasted (if nothing on the sheet changed in between). */
   cut?: { doc: Doc; version: number; rect: Rect };
 } | null = null;
+
+/** Same clipboard text, whatever the line endings and trailing newline. */
+export function sameClipText(a: string, b: string): boolean {
+  const norm = (t: string) => t.replace(/\r\n?/g, "\n").replace(/\n$/, "");
+  return a === b || norm(a) === norm(b);
+}
 
 export type PasteMode = "normal" | "values" | "format" | "plain" | "transpose";
 
@@ -603,9 +608,9 @@ export class Grid {
 
   private theme: Theme = "light";
 
-  private cellFont(s: Style, header: boolean, zoom = this.zoom): string {
+  private cellFont(s: Style, zoom = this.zoom): string {
     const px = ptToPx(s.size ?? DEFAULT_SIZE) * zoom;
-    const bold = s.b ?? header;
+    const bold = !!s.b;
     const family = s.font && s.font !== DEFAULT_FONT ? `"${s.font}", ${FONT_STACK}` : FONT_STACK;
     return `${s.i ? "italic " : ""}${bold ? "600 " : ""}${px}px ${family}`;
   }
@@ -670,7 +675,7 @@ export class Grid {
       let lines = 1;
       const raw = d.raw(r, c);
       if (s.rot && raw) {
-        ctx.font = this.cellFont(s, r === 0 && d.freezeHeader, 1);
+        ctx.font = this.cellFont(s, 1);
         const t = this.cellText(r, c, raw, s, d).text;
         const h = s.rot === "stack" ? [...t].length * lh + 8 : Math.ceil(ctx.measureText(t).width) + BASE_PAD * 2;
         max = Math.max(max, h);
@@ -680,7 +685,7 @@ export class Grid {
       if (s.wrap !== "wrap" && shown && shown.includes("\n") && !s.rot) {
         lines = shown.split("\n").length;
       } else if (s.wrap === "wrap" && raw) {
-        ctx.font = this.cellFont(s, r === 0 && d.freezeHeader, 1);
+        ctx.font = this.cellFont(s, 1);
         lines = this.wrapLines(this.cellText(r, c, raw, s, d).text, d.width(c) - BASE_PAD * 2).length;
       } else if (!raw && !s.size) continue;
       max = Math.max(max, lines * lh + 4);
@@ -941,13 +946,13 @@ export class Grid {
       const shown = this.cellText(dr, c, raw, s);
       let full = shown.text;
       const { err, numeric } = shown;
-      const header = r === 0 && d.frozenRows > 0;
-      const ha = s.ha ?? (numeric && !header ? "r" : "l");
+      // Frozen rows are drawn like any others: freezing only stops them scrolling.
+      const ha = s.ha ?? (numeric ? "r" : "l");
       const va = s.va ?? "b";
       const wrap = s.wrap ?? "overflow";
       const px = ptToPx(s.size ?? DEFAULT_SIZE) * this.zoom;
       const lh = Math.round(px * 1.35);
-      ctx.font = this.cellFont(s, header);
+      ctx.font = this.cellFont(s);
       const { x, y, w: cw, h: rh } = box;
       const color = err ? k.error : resolveColor(s.color, this.theme) ?? k.text;
 
@@ -1148,7 +1153,7 @@ export class Grid {
     const y = box.y + (box.h - h) / 2;
     const chev = 16 * z;
     if (!text) return { x: box.x + box.w - chev - 4 * z, y, w: chev, h, text, valid: true };
-    this.ctx.font = this.cellFont(s, false);
+    this.ctx.font = this.cellFont(s);
     const w = Math.min(box.w - 8 * z, this.ctx.measureText(text).width + 10 * z + chev);
     const valid = !!s.list?.includes(text);
     return { x: box.x + 4 * z, y, w, h, text, valid };
@@ -1209,7 +1214,7 @@ export class Grid {
         ctx.beginPath(); ctx.roundRect(chip.x, chip.y, chip.w, chip.h, chip.h / 2);
         if (chip.valid) { ctx.fillStyle = k.surface2; ctx.fill(); }
         else { ctx.strokeStyle = k.error; ctx.lineWidth = 1; ctx.setLineDash([3, 2]); ctx.stroke(); ctx.setLineDash([]); }
-        ctx.font = this.cellFont(s, false);
+        ctx.font = this.cellFont(s);
         ctx.textBaseline = "middle";
         ctx.textAlign = "left";
         ctx.fillStyle = chip.valid ? resolveColor(s.color, this.theme) ?? k.text : k.error;
@@ -1788,7 +1793,7 @@ export class Grid {
       if (!raw) return;
       const s = d.style(r, c);
       if (s.wrap === "wrap") return; // wrapped cells don't drive the width
-      ctx.font = this.cellFont(s, r === 0 && d.freezeHeader, 1);
+      ctx.font = this.cellFont(s, 1);
       for (const line of this.cellText(r, c, raw, s).text.split("\n")) {
         const m = ctx.measureText(line).width;
         if (m > max) max = m;
@@ -1817,7 +1822,7 @@ export class Grid {
     const widths = new Array<number>(Math.min(d.cols, 300)).fill(0);
     for (const r of sample) {
       const row = d.rows[r];
-      ctx.font = r === 0 && d.freezeHeader ? BASE_FONT_BOLD : BASE_FONT;
+      ctx.font = BASE_FONT;
       for (let c = 0; c < Math.min(row.length, widths.length); c++) {
         const t = row[c];
         if (!t) continue;
@@ -2185,7 +2190,7 @@ export class Grid {
     } else {
       const s = d.style(d.dataRow(e.r), e.c);
       const px = ptToPx(s.size ?? DEFAULT_SIZE) * z;
-      es.font = this.cellFont(s, e.r === 0 && d.freezeHeader);
+      es.font = this.cellFont(s);
       es.lineHeight = Math.round(px * 1.35) + "px";
       es.padding = `${Math.max(0, Math.round((this.rh - px * 1.35) / 2))}px ${this.pad - 1}px`;
       // The cell's own fill, so typing doesn't flash a different colour.
@@ -2416,7 +2421,11 @@ export class Grid {
   paste(text: string, mode: PasteMode = "normal") {
     const d = this.doc;
     if (!d) return;
-    let internal = lastCopy && lastCopy.tsv === text ? lastCopy : null;
+    // Is this what Bento last copied? Compare ignoring line endings: Bento
+    // writes CRLF, but a Mac's clipboard hands it back with LF, which used to
+    // make every paste on a Mac look like it came from another app (so the
+    // formatting, formulas and column widths were dropped).
+    let internal = lastCopy && sameClipText(lastCopy.tsv, text) ? lastCopy : null;
     // A cut that's still current moves the cells (only a plain paste can).
     const cut = internal?.cut && internal.cut.doc === d && internal.cut.version === d.version && mode === "normal" ? internal : null;
     if (mode === "format" && !internal) { this.hooks.onNotice?.("Formatting can only be pasted from cells copied in Bento"); return; }
@@ -2470,13 +2479,16 @@ export class Grid {
       lastCopy = null; // as in Excel, a cut pastes once
     } else d.setCells(cells, mode === "normal" ? "Paste" : "Paste special", after);
     if (internal && (mode === "normal" || mode === "format")) {
-      if (internal.widths && this.isWholeCols(s)) {
+      // Whole columns (or rows) bring their widths (heights) when pasted onto
+      // whole columns, or into the first cell of one, as in Excel.
+      const single = s.r0 === s.r1 && s.c0 === s.c1;
+      if (internal.widths && (this.isWholeCols(s) || (single && s.r0 === 0))) {
         const before = new Map(d.widths);
         internal.widths.forEach((w, j) => d.widths.set(s.c0 + j, w));
         d.remeasureAll();
         d.commitWidths(before, "Paste column widths");
       }
-      if (internal.heights && this.isWholeRows(s)) {
+      if (internal.heights && (this.isWholeRows(s) || (single && s.c0 === 0))) {
         const byH = new Map<number | null, number[]>();
         internal.heights.forEach((hgt, i) => { const k = hgt ?? null; byH.set(k, [...(byH.get(k) ?? []), d.dataRow(s.r0 + i)]); });
         for (const [hgt, rs] of byH) d.setRowHeights(rs, hgt, "Paste row heights");
@@ -2914,13 +2926,16 @@ export class Grid {
     });
     this.sink.addEventListener("paste", (e) => {
       e.preventDefault();
-      const pic = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith("image/"));
       const mode = this.pasteValuesNext ? "values" : "normal";
       this.pasteValuesNext = false;
       clearTimeout(this.pasteValuesTimer);
-      if (pic && this.hooks.onPasteImage) { this.hooks.onPasteImage(pic); return; }
+      // Text wins over a picture: spreadsheets (Numbers, Excel) put a picture
+      // of the copied cells on the clipboard alongside the data, and the data
+      // is what's wanted. A picture is pasted only when there's no text.
       const t = e.clipboardData?.getData("text/plain");
-      if (t) this.paste(t, mode);
+      if (t) { this.paste(t, mode); return; }
+      const pic = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith("image/"));
+      if (pic && this.hooks.onPasteImage) this.hooks.onPasteImage(pic);
     });
     // Ctrl+Shift+V: the browser still fires "paste"; remember to drop formulas
     // and formatting — but only for that paste. If no paste follows (an empty
