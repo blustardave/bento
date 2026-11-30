@@ -42,7 +42,8 @@ export interface GridHooks {
   /** An image on the clipboard was pasted. */
   onPasteImage?(file: File): void;
   /** Paste values only, read straight from the clipboard (when no paste event came). */
-  onPasteValues?(): void;
+  /** Ctrl+Shift+V when no paste event follows: paste without formatting another way. */
+  onPastePlain?(): void;
 }
 
 type Drag =
@@ -157,8 +158,8 @@ const REF_COLORS = ["#4f86c6", "#d97757", "#6c8c55", "#9b7bb8", "#c9922e", "#3d9
 
 export class Grid {
   doc: Doc | null = null;
-  private pasteValuesNext = false;
-  private pasteValuesTimer = 0;
+  private pastePlainNext = false;
+  private pastePlainTimer = 0;
   /** Gridline strength, 0–1 (Preferences). */
   gridAlpha = prefNumber("bento.gridOpacity", 100) / 100;
   /** Where Enter moves after typing (Preferences). */
@@ -2926,9 +2927,9 @@ export class Grid {
     });
     this.sink.addEventListener("paste", (e) => {
       e.preventDefault();
-      const mode = this.pasteValuesNext ? "values" : "normal";
-      this.pasteValuesNext = false;
-      clearTimeout(this.pasteValuesTimer);
+      const mode = this.pastePlainNext ? "plain" : "normal";
+      this.pastePlainNext = false;
+      clearTimeout(this.pastePlainTimer);
       // Text wins over a picture: spreadsheets (Numbers, Excel) put a picture
       // of the copied cells on the clipboard alongside the data, and the data
       // is what's wanted. A picture is pasted only when there's no text.
@@ -2937,18 +2938,19 @@ export class Grid {
       const pic = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith("image/"));
       if (pic && this.hooks.onPasteImage) this.hooks.onPasteImage(pic);
     });
-    // Ctrl+Shift+V: the browser still fires "paste"; remember to drop formulas
-    // and formatting — but only for that paste. If no paste follows (an empty
-    // clipboard, or a Mac, where ⌘⇧V isn't a paste), ask the clipboard directly
-    // instead of leaving the flag set for the next ordinary paste.
+    // Ctrl+Shift+V (Cmd+Shift+V): paste without formatting. Windows still
+    // fires "paste"; on a Mac the Edit menu's "Paste without Formatting"
+    // sends one. Remember to drop the formatting for that paste only, and if
+    // none follows, ask the clipboard directly rather than leave the flag
+    // set for the next ordinary paste.
     this.sink.addEventListener("keydown", (e) => {
       if (cmdKey(e) && e.shiftKey && e.key.toLowerCase() === "v") {
-        this.pasteValuesNext = true;
-        clearTimeout(this.pasteValuesTimer);
-        this.pasteValuesTimer = window.setTimeout(() => {
-          if (!this.pasteValuesNext) return;
-          this.pasteValuesNext = false;
-          this.hooks.onPasteValues?.();
+        this.pastePlainNext = true;
+        clearTimeout(this.pastePlainTimer);
+        this.pastePlainTimer = window.setTimeout(() => {
+          if (!this.pastePlainNext) return;
+          this.pastePlainNext = false;
+          this.hooks.onPastePlain?.();
         }, 250);
       }
     }, true);

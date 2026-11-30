@@ -292,6 +292,18 @@ fn set_window_alpha(w: &tauri::WebviewWindow, alpha: f64) {
     }
 }
 
+/// Send AppKit's `paste:` action to whatever has focus (the web view), as
+/// Edit ▸ Paste does. Menu events arrive on the main thread.
+#[cfg(target_os = "macos")]
+fn send_native_paste() {
+    use objc2::runtime::AnyObject;
+    use objc2::{msg_send, sel, MainThreadMarker};
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let ns_app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+    let nil: *const AnyObject = std::ptr::null();
+    let _: bool = unsafe { msg_send![&*ns_app, sendAction: sel!(paste:), to: nil, from: nil] };
+}
+
 /// Set once the page has asked to be seen.
 static REVEALED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -357,6 +369,7 @@ fn mac_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         &PredefinedMenuItem::cut(app, None)?,
         &PredefinedMenuItem::copy(app, None)?,
         &PredefinedMenuItem::paste(app, None)?,
+        &MenuItem::with_id(app, "paste-plain", "Paste without Formatting", true, Some("CmdOrCtrl+Shift+V"))?,
         // Without this, ⌘A does nothing in text boxes (the formula bar, Find…).
         &PredefinedMenuItem::select_all(app, None)?,
     ])?;
@@ -409,6 +422,11 @@ fn main() {
                 if let Some(w) = app.get_webview_window("main") {
                     let _ = w.close();
                 }
+            } else if event.id().as_ref() == "paste-plain" {
+                // A Mac only lets a page read the clipboard through a real
+                // paste, so this sends the same `paste:` action Cmd+V does; the
+                // page has already seen Cmd+Shift+V and drops the formatting.
+                send_native_paste();
             }
         });
     builder
