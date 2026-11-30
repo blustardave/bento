@@ -897,27 +897,35 @@ export class App {
     const show = this.docs.length === 0;
     $("cellbar").style.visibility = show ? "hidden" : "visible";
     $("toolbar").style.visibility = show ? "hidden" : "visible";
+    $("toolbar-toggle").style.visibility = show ? "hidden" : "visible";
     box.hidden = !show;
     if (!show) return;
     box.textContent = "";
-    const open = el("button", { class: "btn primary" }, "Open a file", el("kbd", { text: keys("Ctrl+O") }));
-    const blank = el("button", { class: "btn" }, "New sheet", el("kbd", { text: keys("Ctrl+N") }));
-    open.addEventListener("click", () => this.openDialog());
+    // The start screen is a bento box: the same three compartments as the
+    // logo. New sheet takes the tall one, Open the top right, and recent
+    // files (or a drop hint) the bottom right.
+    const blank = el("button", { class: "bx new" },
+      newSheetArt(),
+      el("span", { class: "t" }, "New sheet", el("kbd", { text: keys("Ctrl+N") })));
+    const open = el("button", { class: "bx open" },
+      el("span", { class: "t" }, "Open a file", el("kbd", { text: keys("Ctrl+O") })),
+      el("span", { class: "sub", text: "CSV, TSV or Bento sheet" }));
     blank.addEventListener("click", () => this.newDoc());
+    open.addEventListener("click", () => this.openDialog());
     const recent = this.recent();
-    const list = el("div", { class: "recent" });
-    for (const p of recent.slice(0, 6)) {
-      const b = el("button", {}, el("span", { text: basename(p) }), el("span", { class: "path", text: p }));
-      b.addEventListener("click", () => this.open([{ name: basename(p), path: p }]));
-      list.append(b);
-    }
+    const shelf = el("div", { class: "bx recent" });
+    if (recent.length) {
+      shelf.append(el("div", { class: "h", text: "Recent" }));
+      for (const p of recent.slice(0, 4)) {
+        const dir = p.replace(/[\\/][^\\/]*$/, "");
+        const b = el("button", { title: p }, el("span", { class: "n", text: basename(p) }), el("span", { class: "d", text: basename(dir) || dir }));
+        b.addEventListener("click", () => this.open([{ name: basename(p), path: p }]));
+        shelf.append(b);
+      }
+    } else shelf.append(el("div", { class: "drop" }, icon("upload", 20), el("span", { text: "Drop a file anywhere to open it" })));
     box.append(el("div", { class: "welcome" },
-      el("div", { class: "mark" }, svg(LOGO, 44)),
-      el("h1", { text: "Bento" }),
-      el("div", { class: "buttons" }, open, blank),
-      el("div", { class: "hint", text: "Or drop a file anywhere in this window." }),
-      recent.length ? el("h2", { text: "Recent" }) : null,
-      recent.length ? list : null,
+      el("div", { class: "wordmark" }, svg(LOGO, 22), el("span", { text: "Bento" })),
+      el("div", { class: "bento-box" }, blank, open, shelf),
     ));
   }
 
@@ -2453,6 +2461,17 @@ export class App {
 }
 
 const LOGO = `<rect x="2" y="2" width="20" height="20" rx="5" fill="#d97757"/><rect x="5.2" y="5.2" width="6.2" height="13.6" rx="1.6" fill="#fbf9f4"/><rect x="12.6" y="5.2" width="6.2" height="6.2" rx="1.6" fill="#fbf9f4"/><rect x="12.6" y="12.6" width="6.2" height="6.2" rx="1.6" fill="#fbf9f4" opacity=".55"/>`;
+
+/** A few empty cells with one selected: the picture on the "New sheet" compartment. */
+function newSheetArt(): SVGElement {
+  let lines = "";
+  // Inner lines only: the compartment's own edges close the outer cells.
+  for (let x = 40; x < 200; x += 40) lines += `<path d="M${x} 0V140"/>`;
+  for (let y = 20; y < 140; y += 20) lines += `<path d="M0 ${y}H200"/>`;
+  const wrap = document.createElement("span");
+  wrap.innerHTML = `<svg class="art" viewBox="0 0 200 140" preserveAspectRatio="xMinYMin slice" aria-hidden="true"><g class="lines">${lines}</g><rect class="sel" x="40" y="40" width="40" height="20" rx="1"/><circle class="handle" cx="80" cy="60" r="2.4"/></svg>`;
+  return wrap.firstElementChild as SVGElement;
+}
 
 function svg(inner: string, size: number, cls = ""): SVGElement {
   const vb = size === 12 ? "0 0 12 12" : "0 0 24 24";
