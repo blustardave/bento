@@ -18,10 +18,10 @@ tauri-plugin-updater = "2"
 tauri-plugin-window-state = "2"
 serde_json = "1"
 
-# Bringing the app to the front on a Mac (NSApplication activate).
+# On a Mac, the window's alpha at launch (see set_window_alpha in main.rs).
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSResponder", "NSWindow"] }
 
 [profile.release]
 codegen-units = 1
