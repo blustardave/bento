@@ -268,6 +268,7 @@ export class ObjectLayer {
     // Scrolling over an object scrolls the sheet underneath.
     node.addEventListener("wheel", (e) => {
       if (e.ctrlKey || e.metaKey) return;
+      if (this.grid.wheelScroll(e)) return;
       e.preventDefault();
       this.grid.scrollBy(e.shiftKey ? e.deltaY : e.deltaX, e.shiftKey ? 0 : e.deltaY);
     }, { passive: false });

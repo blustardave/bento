@@ -2,7 +2,7 @@
 import "./dom";
 import { WheelZoom, SCROLL_TAIL_MS } from "../src/wheelzoom";
 import { isAltGr, cmdKey, isMac } from "../src/platform";
-import { sameClipText } from "../src/grid";
+import { sameClipText, rangesGrid, stretch } from "../src/grid";
 
 let fails = 0;
 function eq(a: unknown, b: unknown, msg: string) {
@@ -51,6 +51,26 @@ for (const mac of [false, true]) {
 eq(sameClipText("a\tb\r\nc\td", "a\tb\nc\td"), true, "CRLF copy, LF paste (Mac)");
 eq(sameClipText("a\tb\r\nc\td", "a\tb\r\nc\td\r\n"), true, "trailing newline added");
 eq(sameClipText("a\tb", "a\tc"), false, "different text isn't ours");
+
+/* Several ranges copy together only when they line up (as in Google Sheets). */
+const cell = (r: number, c: number) => ({ r0: r, c0: c, r1: r, c1: c });
+eq(rangesGrid([cell(0, 0), cell(2, 0), cell(0, 2), cell(2, 2)]), { rows: [0, 2], cols: [0, 2] }, "a 2×2 grid of cells");
+eq(rangesGrid([{ r0: 0, c0: 0, r1: 9, c1: 1 }, { r0: 0, c0: 3, r1: 9, c1: 4 }])?.cols, [0, 1, 3, 4], "same rows, gap between columns");
+eq(rangesGrid([cell(0, 0), cell(2, 2)]), null, "diagonal cells don't line up");
+eq(rangesGrid([cell(0, 0), cell(0, 2), cell(2, 0)]), null, "a missing corner doesn't line up");
+eq(rangesGrid([{ r0: 0, c0: 0, r1: 2, c1: 2 }, cell(1, 1)]), null, "overlapping ranges don't");
+eq(rangesGrid([cell(1, 1), cell(1, 1), cell(1, 3)]), { rows: [1], cols: [1, 3] }, "the same range twice counts once");
+
+/* The Mac bounce: stretch past the edges with resistance; scrolling back takes it up first. */
+{
+  const [p1, o1] = stretch(10, 100, 0, -30);
+  eq([p1, o1 < 0 && o1 > -20], [0, true], "past the start: stops at 0 and stretches a little");
+  const [p2, o2] = stretch(0, 100, o1, 50);
+  eq([p2 > 0, o2], [true, 0], "scrolling back takes up the stretch, then moves");
+  eq(stretch(50, 100, 0, 20), [70, 0], "in the middle: just moves");
+  const [, o3] = stretch(100, 100, 170, 1000);
+  eq(o3 <= 180, true, "the stretch is limited");
+}
 
 console.log(fails ? `${fails} INPUT FAILURE(S)` : "INPUT PASS");
 if (fails) process.exit(1);
