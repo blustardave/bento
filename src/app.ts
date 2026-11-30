@@ -2409,7 +2409,8 @@ export class App {
         this.applyFormat((s) => ({ ...s, ha }), "Align");
       }
       else if (d && ctrl && e.key === "\\") { e.preventDefault(); this.applyFormat(() => ({}), "Clear formatting"); }
-      else if (ctrl && k === "w") { e.preventDefault(); if (d) this.closeDoc(d); }
+      // Ctrl/Cmd+W closes the sheet; with none open, it closes the window (as in a browser).
+      else if (ctrl && k === "w") { e.preventDefault(); if (d) this.closeDoc(d); else windowControls.close(); }
       else if (ctrl && !e.altKey && ((k === "j" && !e.shiftKey) || (e.shiftKey && k === "f"))) { e.preventDefault(); this.setToolbar(document.getElementById("app")!.classList.contains("toolbar-hidden")); }
       else if (ctrl && k === "f") { e.preventDefault(); if (d) this.find.open(false); }
       else if (ctrl && k === "h" && (!isMac || e.shiftKey)) { e.preventDefault(); if (d) this.find.open(true); }

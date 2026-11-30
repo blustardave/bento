@@ -154,7 +154,8 @@ export const windowControls = {
   async close() { if (isTauri) (await win()).close(); },
   async destroy() { if (isTauri) (await win()).destroy(); },
   /** Reveal the window (it starts hidden so it can open already in place). */
-  async show() { if (isTauri) { const w = await win(); await w.show(); await w.setFocus(); } },
+  /** Show the (initially hidden) window and bring Bento to the front. */
+  async show() { if (isTauri) { const { invoke } = await import("@tauri-apps/api/core"); await invoke("reveal_window"); } },
   async setTitle(t: string) { if (isTauri) (await win()).setTitle(t); else document.title = t; },
   async isMaximized() { return isTauri ? (await win()).isMaximized() : false; },
   async onResized(cb: () => void) { if (isTauri) (await win()).onResized(cb); },
