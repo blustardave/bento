@@ -256,43 +256,56 @@ fn restart_app(app: tauri::AppHandle) {
     app.restart();
 }
 
-/// Show the main window and bring Bento to the front. The window starts
-/// hidden (so it never flashes half-drawn) and the page asks for this once
-/// it's painted. On a Mac, showing a window doesn't make the app active, so
-/// it would open behind whatever you were using until you clicked the Dock.
-#[tauri::command]
-fn reveal_window(app: tauri::AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
-        let _ = w.unminimize();
-        bring_to_front(&app);
-        let _ = w.set_focus();
+/// Why the window is "shown but see-through" at launch on a Mac:
+///
+/// macOS brings an app to the front once, when it finishes launching, and
+/// tao (Tauri's windowing layer) uses that moment to order the app's
+/// *visible* windows in front (`window_activation_hack` in tao's app_state).
+/// Bento used to create its window hidden and show it later, once the page
+/// had painted, so at that moment there was nothing to bring forward. By the
+/// time the window appeared, the launch activation had been spent, and since
+/// macOS 14 an app can't pull itself in front of the one you're using
+/// (activation is cooperative), so it opened behind.
+///
+/// So on a Mac the window is shown during setup, before launch finishes,
+/// with its alpha at 0: it's a real, ordered-front, key window when macOS
+/// activates Bento, but you can't see it half-drawn. The page then calls
+/// `reveal_window`, which just makes it opaque. Elsewhere the window is
+/// simply shown then.
+#[cfg(target_os = "macos")]
+fn set_window_alpha(w: &tauri::WebviewWindow, alpha: f64) {
+    let apply = move |w: &tauri::WebviewWindow| {
+        if let Ok(ptr) = w.ns_window() {
+            // SAFETY: Tauri hands out the window's NSWindow pointer, valid while
+            // the window lives; this only runs on the main thread, as AppKit requires.
+            let ns: &objc2_app_kit::NSWindow = unsafe { &*(ptr as *const objc2_app_kit::NSWindow) };
+            ns.setAlphaValue(alpha);
+        }
+    };
+    // During setup we're already on the main thread and must act right away
+    // (before launch finishes); from a command, hop over to it.
+    if objc2::MainThreadMarker::new().is_some() {
+        apply(w);
+    } else {
+        let w2 = w.clone();
+        let _ = w.run_on_main_thread(move || apply(&w2));
     }
 }
 
-#[cfg(target_os = "macos")]
-fn bring_to_front(app: &tauri::AppHandle) {
-    let _ = app.run_on_main_thread(|| {
-        use objc2::runtime::AnyObject;
-        use objc2::{msg_send, sel, MainThreadMarker};
-        use objc2_app_kit::NSApplication;
-        let Some(mtm) = MainThreadMarker::new() else { return };
-        let ns_app = NSApplication::sharedApplication(mtm);
-        let obj: &AnyObject = &ns_app;
-        // macOS 14+ has `activate` (and mostly ignores the old call); older
-        // versions only have activateIgnoringOtherApps:.
-        let modern: bool = unsafe { msg_send![obj, respondsToSelector: sel!(activate)] };
-        if modern {
-            let _: () = unsafe { msg_send![obj, activate] };
-        } else {
-            #[allow(deprecated)]
-            ns_app.activateIgnoringOtherApps(true);
-        }
-    });
-}
+/// Set once the page has asked to be seen.
+static REVEALED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-#[cfg(not(target_os = "macos"))]
-fn bring_to_front(_app: &tauri::AppHandle) {}
+/// The page is painted: let the window be seen (see `set_window_alpha`).
+#[tauri::command]
+fn reveal_window(app: tauri::AppHandle) {
+    REVEALED.store(true, std::sync::atomic::Ordering::SeqCst);
+    if let Some(w) = app.get_webview_window("main") {
+        #[cfg(target_os = "macos")]
+        set_window_alpha(&w, 1.0);
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
 
 /* ---------------------------- launching ---------------------------- */
 
@@ -406,7 +419,6 @@ fn main() {
             let _ = app.emit("open-files", files);
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.unminimize();
-                bring_to_front(app);
                 let _ = w.set_focus();
             }
         }))
@@ -436,11 +448,18 @@ fn main() {
                 .and_then(|f| std::fs::read_to_string(f).ok())
                 .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok());
             app.manage::<AccessState>(Mutex::new(Access::new(make_recovery_dir(handle), recent)));
-            // Safety net: if the UI somehow never loads, show the window anyway.
             if let Some(w) = app.get_webview_window("main") {
+                // On a Mac, put the window on screen now, invisible, so it's
+                // there when macOS brings Bento to the front (see set_window_alpha).
+                #[cfg(target_os = "macos")]
+                {
+                    set_window_alpha(&w, 0.0);
+                    let _ = w.show();
+                }
+                // Safety net: if the UI somehow never loads, show the window anyway.
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_secs(4));
-                    if !w.is_visible().unwrap_or(true) {
+                    if !REVEALED.load(std::sync::atomic::Ordering::SeqCst) {
                         reveal_window(w.app_handle().clone());
                     }
                 });
@@ -482,7 +501,6 @@ fn main() {
                         drop(pending);
                         let _ = _app.emit("open-files", files);
                         if let Some(w) = _app.get_webview_window("main") {
-                            bring_to_front(_app);
                             let _ = w.set_focus();
                         }
                     } else {
@@ -504,7 +522,6 @@ fn main() {
                     if let Some(w) = _app.get_webview_window("main") {
                         let _ = w.unminimize();
                         let _ = w.show();
-                        bring_to_front(_app);
                         let _ = w.set_focus();
                     }
                 }
