@@ -234,7 +234,7 @@ fn restart_app(app: tauri::AppHandle) {
         let bundle = std::env::current_exe()
             .ok()
             .and_then(|exe| exe.ancestors().nth(3).map(|p| p.to_path_buf()))
-            .filter(|p| p.extension().map_or(false, |e| e == "app"));
+            .filter(|p| p.extension().is_some_and(|e| e == "app"));
         if let Some(bundle) = bundle {
             let pid = std::process::id().to_string();
             let spawned = std::process::Command::new("/bin/sh")
@@ -403,7 +403,7 @@ fn main() {
     let builder = tauri::Builder::default().manage(Launch::default());
     #[cfg(target_os = "macos")]
     let builder = builder
-        .menu(|app| mac_menu(app))
+        .menu(mac_menu)
         .on_menu_event(|app, event| {
             if event.id().as_ref() == "quit" {
                 if let Some(w) = app.get_webview_window("main") {
