@@ -907,9 +907,8 @@ export class App {
     const blank = el("button", { class: "bx new" },
       newSheetArt(),
       el("span", { class: "t" }, "New sheet", el("kbd", { text: keys("Ctrl+N") })));
-    const open = el("button", { class: "bx open" },
-      el("span", { class: "t" }, "Open a file", el("kbd", { text: keys("Ctrl+O") })),
-      el("span", { class: "sub", text: "CSV, TSV or Bento sheet" }));
+    const open = el("button", { class: "bx open", title: "CSV, TSV or Bento sheet" },
+      el("span", { class: "t" }, "Open a file", el("kbd", { text: keys("Ctrl+O") })));
     blank.addEventListener("click", () => this.newDoc());
     open.addEventListener("click", () => this.openDialog());
     const recent = this.recent();
@@ -922,11 +921,8 @@ export class App {
         b.addEventListener("click", () => this.open([{ name: basename(p), path: p }]));
         shelf.append(b);
       }
-    } else shelf.append(el("div", { class: "drop" }, icon("upload", 20), el("span", { text: "Drop a file anywhere to open it" })));
-    box.append(el("div", { class: "welcome" },
-      el("div", { class: "wordmark" }, svg(LOGO, 22), el("span", { text: "Bento" })),
-      el("div", { class: "bento-box" }, blank, open, shelf),
-    ));
+    } else shelf.append(el("div", { class: "drop", text: "Or drop a file here" }));
+    box.append(el("div", { class: "welcome" }, el("div", { class: "bento-box" }, blank, open, shelf)));
   }
 
   private renderLoading() {
@@ -2460,16 +2456,15 @@ export class App {
   }
 }
 
-const LOGO = `<rect x="2" y="2" width="20" height="20" rx="5" fill="#d97757"/><rect x="5.2" y="5.2" width="6.2" height="13.6" rx="1.6" fill="#fbf9f4"/><rect x="12.6" y="5.2" width="6.2" height="6.2" rx="1.6" fill="#fbf9f4"/><rect x="12.6" y="12.6" width="6.2" height="6.2" rx="1.6" fill="#fbf9f4" opacity=".55"/>`;
 
 /** A few empty cells with one selected: the picture on the "New sheet" compartment. */
 function newSheetArt(): SVGElement {
   let lines = "";
   // Inner lines only: the compartment's own edges close the outer cells.
-  for (let x = 40; x < 200; x += 40) lines += `<path d="M${x} 0V140"/>`;
-  for (let y = 20; y < 140; y += 20) lines += `<path d="M0 ${y}H200"/>`;
+  for (let x = 50; x < 200; x += 50) lines += `<path d="M${x} 0V140"/>`;
+  for (let y = 22; y < 140; y += 22) lines += `<path d="M0 ${y}H200"/>`;
   const wrap = document.createElement("span");
-  wrap.innerHTML = `<svg class="art" viewBox="0 0 200 140" preserveAspectRatio="xMinYMin slice" aria-hidden="true"><g class="lines">${lines}</g><rect class="sel" x="40" y="40" width="40" height="20" rx="1"/><circle class="handle" cx="80" cy="60" r="2.4"/></svg>`;
+  wrap.innerHTML = `<svg class="art" viewBox="0 0 200 140" preserveAspectRatio="xMinYMin slice" aria-hidden="true"><g class="lines">${lines}</g><rect class="sel" x="50" y="44" width="50" height="22" rx="1"/><circle class="handle" cx="100" cy="66" r="2.2"/></svg>`;
   return wrap.firstElementChild as SVGElement;
 }
 
