@@ -383,6 +383,11 @@ export class Doc {
     const after = cloneObjects(this.objects);
     if (JSON.stringify(after) === JSON.stringify(before)) return;
     const b = cloneObjects(before);
+    // Objects are changed in place before this is called, but push() takes
+    // its own snapshot of the objects as the step's "before" (so row inserts
+    // can put them back). Rewind first, so that snapshot is the real before
+    // and run() makes the change. Otherwise undo restored the changed state.
+    this.objects = cloneObjects(before);
     this.push({
       label,
       selBefore: { ...this.sel },

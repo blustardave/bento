@@ -2738,8 +2738,13 @@ export class Grid {
     sc.addEventListener("scroll", () => {
       const d = this.doc;
       if (!d) return;
-      d.scrollX = sc.scrollLeft;
-      if (!this.settingScroll) d.scrollY = this.fromScrollTop(sc.scrollTop);
+      // A Mac's elastic scrolling reports positions past the edges while it
+      // bounces (below 0, beyond the end). The canvas must never draw those:
+      // the cells slid under the headers, and since a sideways swipe is rarely
+      // perfectly sideways, the top edge bounced too. (The bounce itself is
+      // switched off in CSS; this covers WebKits that ignore that.)
+      d.scrollX = clamp(sc.scrollLeft, 0, Math.max(0, sc.scrollWidth - sc.clientWidth));
+      if (!this.settingScroll) d.scrollY = this.fromScrollTop(clamp(sc.scrollTop, 0, Math.max(0, sc.scrollHeight - sc.clientHeight)));
       this.invalidate();
     });
 
