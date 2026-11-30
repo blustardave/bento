@@ -250,8 +250,10 @@ input, textarea { font: inherit; color: inherit; }
 #toolbar .tb:disabled { opacity: 0.35; }
 #toolbar .tb.on { color: var(--accent-text); background: var(--accent-soft); }
 #toolbar .tb .txt { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
-#toolbar .tb .caret { width: 12px; height: 12px; margin: 0 -3px 0 -2px; opacity: 0.6; }
+#toolbar .tb .caret { width: 16px; height: 16px; margin: 0 -5px 0 -4px; opacity: 0.7; }
 #toolbar .tb svg { flex: none; display: block; }
+/* Material Symbols are filled shapes, not strokes; beats the stroke rules above. */
+svg.ms { fill: currentColor !important; stroke: none !important; }
 #toolbar .div { width: 1px; height: 18px; background: var(--line-strong); margin: 0 6px; flex: none; }
 #toolbar .grow { flex: 1; }
 
@@ -618,8 +620,6 @@ input[type="checkbox"] { accent-color: var(--accent); margin: 0; }
 #toolbar .tb .glyph.strike { text-decoration: line-through; text-decoration-thickness: 1.5px; }
 #toolbar .tb .glyph.sym { font-size: 14px; }
 #toolbar .tb .glyph.small { font-size: 12.5px; letter-spacing: 0.01em; }
-#toolbar .tb .glyph.dec { font-size: 13px; min-width: 0; letter-spacing: -0.01em; }
-#toolbar .tb .glyph.dec + svg { width: 14px; height: 14px; margin-left: -1px; }
 
 .stepper { display: flex; align-items: center; gap: 1px; }
 .stepper .tb { min-width: 24px !important; padding: 0 4px !important; }
@@ -768,24 +768,6 @@ input[type="checkbox"] { accent-color: var(--accent); margin: 0; }
 .find-opt:hover { color: var(--text); background: var(--surface); }
 .find-opt.on { color: var(--accent-text); font-weight: 600; }
 .find-opt.strong { color: var(--accent-text); font-weight: 600; }
-
-/* Decimal buttons: text + crisp 1px arrow. */
-#toolbar .tb.dec-btn { padding: 0 5px; }
-.dec-icon { position: relative; display: block; width: 20px; height: 18px; }
-.dec-icon .dec-text {
-  position: absolute; top: 0; left: 1px;
-  font-size: 12px; font-weight: 600; line-height: 12px;
-  letter-spacing: 0.02em;
-}
-.dec-icon svg {
-  position: absolute; bottom: 0;
-  fill: none !important; stroke: currentColor; stroke-width: 1 !important;
-  stroke-linecap: square; stroke-linejoin: miter;
-  shape-rendering: crispEdges;
-}
-.dec-icon svg .head { fill: currentColor !important; stroke: none; shape-rendering: geometricPrecision; }
-.dec-left svg { left: 6px; }
-.dec-right svg { left: 9px; }
 
 /* Status bar: text optically centred. */
 #status { line-height: 1; }

@@ -27,15 +27,10 @@ export class FindPanel {
     this.q = el("input", { class: "find-input", placeholder: "Find in sheet", spellcheck: "false" });
     this.rep = el("input", { class: "find-input", placeholder: "Replace with", spellcheck: "false" });
     this.count = el("span", { class: "count" });
-    const iconBtn = (name: Parameters<typeof icon>[0], title: string, flip = false) => {
-      const b = el("button", { class: "find-icon", title }, icon(name, 15));
-      if (flip) b.style.transform = "scaleY(-1)";
-      return b;
-    };
-    const prev = iconBtn("caret", "Previous (Shift+Enter)", true);
-    const next = iconBtn("caret", "Next (Enter)");
-    const close = el("button", { class: "find-icon", title: "Close (Esc)" });
-    close.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14"><path d="M4.25 4.25l7.5 7.5M11.75 4.25l-7.5 7.5"/></svg>';
+    const iconBtn = (name: Parameters<typeof icon>[0], title: string) => el("button", { class: "find-icon", title }, icon(name, 18));
+    const prev = iconBtn("arrowUp", "Previous (Shift+Enter)");
+    const next = iconBtn("arrowDown", "Next (Enter)");
+    const close = iconBtn("close", "Close (Esc)");
     const toggles = (["caseSensitive", "whole", "regex", "formulas"] as const).map((k) => {
       const label = k === "caseSensitive" ? "Match case" : k === "whole" ? "Whole cell" : k === "regex" ? "Regex" : "In formulas";
       const title = k === "caseSensitive" ? "Match case" : k === "whole" ? "Match entire cell" : k === "regex" ? "Regular expression"
@@ -49,10 +44,10 @@ export class FindPanel {
     const showRep = el("button", { class: "find-opt", text: "Replace…", title: keys("Show replace (Ctrl+H)") });
     this.showRep = showRep;
     showRep.addEventListener("click", () => this.setReplace(this.repRow.hidden));
-    this.repRow = el("div", { class: "row field-row" }, icon("redo", 15), this.rep, repOne, repAll);
+    this.repRow = el("div", { class: "row field-row" }, icon("redo", 16), this.rep, repOne, repAll);
     this.repRow.hidden = true;
     this.root = el("div", { class: "panel find" },
-      el("div", { class: "row field-row" }, icon("search", 15), this.q, this.count, prev, next, close),
+      el("div", { class: "row field-row" }, icon("search", 16), this.q, this.count, prev, next, close),
       this.repRow,
       el("div", { class: "row opts" }, ...toggles, el("span", { style: "flex:1" }), showRep),
     );

@@ -1,0 +1,9 @@
+Bento includes third-party material:
+
+Material Symbols (toolbar icons, src/icons.ts)
+  Copyright Google LLC
+  https://github.com/google/material-design-icons
+  Licensed under the Apache License, Version 2.0; see licenses/material-symbols.txt.
+  The icon paths were taken from the @material-symbols/svg-500 package (Rounded style);
+  the colour bar in format_color_text and format_color_fill was replaced with a
+  separately painted swatch.

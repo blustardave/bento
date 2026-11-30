@@ -54,3 +54,7 @@ Built with [Tauri 2](https://tauri.app) and plain TypeScript, with a canvas-draw
 ### Security
 
 Files are untrusted input. Everything read from a `.bento` is checked before it reaches the page (`src/sanitize.ts`), the page runs under a strict Content Security Policy, and the Rust side only reads or writes files the user picked in a dialog, dropped, opened from Finder/Explorer or the recent list, plus Bento's own recovery folder (`src-tauri/src/access.rs`).
+
+### Credits
+
+Toolbar icons are [Material Symbols](https://fonts.google.com/icons) by Google, used under the Apache License 2.0 (see `NOTICE`).

@@ -15,7 +15,7 @@ import {
   recentFiles, windowControls, writeFile,
 } from "./native";
 import { MenuItem, closeMenus, formDialog, modal, showMenu, toast } from "./ui";
-import { ToolButton, divider, grow, toolButton } from "./toolbar";
+import { ToolButton, divider, grow, icon, toolButton } from "./toolbar";
 import { ZOOMS } from "./grid";
 import { AutoSaver, RecoveredFile, autoSaveEnabled } from "./autosave";
 import { FormatBar } from "./formatbar";
@@ -2157,6 +2157,7 @@ export class App {
   }
 
   private bindChrome() {
+    $("toolbar-toggle").append(icon("arrowUp", 18));
     this.setToolbar(localStorage.getItem("bento.toolbar") !== "hidden");
     $("toolbar-toggle").addEventListener("pointerdown", (e) => e.preventDefault());
     $("toolbar-toggle").addEventListener("click", () => this.setToolbar(document.getElementById("app")!.classList.contains("toolbar-hidden")));
