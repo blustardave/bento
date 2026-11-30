@@ -115,17 +115,45 @@ export class App {
     onOpenFiles((paths) => this.open(paths.map((p) => ({ name: basename(p), path: p }))));
     windowControls.onCloseRequested(() => this.confirmQuit());
     const check = $("check-btn");
-    const updater = initUpdater((version, install) => {
-      const btn = $("update-btn");
-      check.hidden = true;
-      btn.hidden = false;
-      btn.title = `Bento ${version} is ready to install`;
-      btn.onclick = async () => {
-        // Give unsaved work a chance to be saved first.
-        if (!(await this.confirmQuit())) return;
-        btn.textContent = "Updating…";
-        try { await install(); } catch (e) { toast(`Update failed: ${e}`, true); btn.textContent = "Update ready · Restart"; }
-      };
+    const pill = $("update-btn");
+    const updater = initUpdater({
+      found: (version) => {
+        check.hidden = true;
+        pill.hidden = false;
+        pill.className = "update-pill downloading";
+        pill.textContent = "Downloading update";
+        pill.title = `Downloading Bento ${version}`;
+        pill.onclick = null;
+        pill.style.setProperty("--p", "0");
+      },
+      progress: (f) => {
+        pill.classList.toggle("indeterminate", f === null);
+        if (f !== null) {
+          pill.style.setProperty("--p", String(f));
+          pill.title = pill.title.replace(/ · \d+%$/, "") + ` · ${Math.round(f * 100)}%`;
+        }
+      },
+      failed: () => { pill.hidden = true; check.hidden = !isTauri; },
+      ready: (version, _notes, install) => {
+        pill.className = "update-pill";
+        pill.textContent = "Restart to update";
+        pill.title = `Bento ${version} is ready to install`;
+        pill.onclick = async () => {
+          const go = await modal(`Bento ${version} is ready`,
+            "Restart now to finish updating. It takes a few seconds, and you'll be asked about any unsaved changes first.",
+            [{ label: "Later", value: false }, { label: "Restart now", value: true, primary: true }]);
+          if (!go) return;
+          // Give unsaved work a chance to be saved first.
+          if (!(await this.confirmQuit())) return;
+          const box = el("div", { class: "modal installing", role: "alertdialog", "aria-busy": "true" },
+            el("h3", { text: `Installing Bento ${version}…` }),
+            el("p", { text: "Bento will reopen by itself when it's done." }),
+            el("div", { class: "bar" }, el("div")));
+          const scrim = el("div", { class: "scrim" }, box);
+          document.body.append(scrim);
+          try { await install(); } catch (e) { scrim.remove(); toast(`Update failed: ${e}`, true); }
+        };
+      },
     });
     if (!isTauri) check.hidden = true;
     check.addEventListener("click", async () => {
@@ -278,8 +306,8 @@ export class App {
       if (this.active !== doc) this.activate(doc);
       const why = autoSaveFailed ? `AutoSave couldn't write to ${doc.name}, so your latest changes aren't saved yet.` : "Your changes will be lost if you don't save them.";
       const choice = await modal(`Save changes to ${doc.name}?`, why, [
+        { label: "Don't save", value: "discard", aside: true },
         { label: "Cancel", value: "cancel" },
-        { label: "Don't save", value: "discard" },
         { label: "Save", value: "save", primary: true },
       ]);
       if (choice === null || choice === "cancel") return false;
@@ -427,7 +455,7 @@ export class App {
     if (lost.length && !lost.every((l) => ok.split("|").includes(l))) {
       const choice = await modal(`Save ${doc.name} as plain CSV?`,
         `A CSV only holds the values in this sheet, so the ${lost.join(", ")} won't be kept. To keep everything, save a Bento copy instead.`,
-        [{ label: "Cancel", value: "cancel" as const }, { label: "Save a Bento copy…", value: "bento" as const }, { label: "Save CSV", value: "csv" as const, primary: true }]);
+        [{ label: "Save a Bento copy…", value: "bento" as const, aside: true }, { label: "Cancel", value: "cancel" as const }, { label: "Save CSV", value: "csv" as const, primary: true }]);
       if (choice === null || choice === "cancel") return "cancel";
       if (choice === "bento") return "bento";
       this.csvLossOk.set(doc.book, key);
@@ -869,27 +897,34 @@ export class App {
     const show = this.docs.length === 0;
     $("cellbar").style.visibility = show ? "hidden" : "visible";
     $("toolbar").style.visibility = show ? "hidden" : "visible";
+    $("toolbar-toggle").style.visibility = show ? "hidden" : "visible";
     box.hidden = !show;
     if (!show) return;
     box.textContent = "";
-    const open = el("button", { class: "btn primary" }, "Open a file", el("kbd", { text: keys("Ctrl+O") }));
-    const blank = el("button", { class: "btn" }, "New sheet", el("kbd", { text: keys("Ctrl+N") }));
-    open.addEventListener("click", () => this.openDialog());
+    // The start screen is a bento box: the same three compartments as the
+    // logo. New sheet takes the tall one, Open the top right, and recent
+    // files (or a drop hint) the bottom right.
+    const blank = el("button", { class: "bx new" },
+      newSheetArt(),
+      el("span", { class: "t" }, "New sheet", el("kbd", { text: keys("Ctrl+N") })));
+    const open = el("button", { class: "bx open", title: "CSV, TSV or Bento sheet" },
+      el("span", { class: "t" }, "Open a file", el("kbd", { text: keys("Ctrl+O") })));
     blank.addEventListener("click", () => this.newDoc());
+    open.addEventListener("click", () => this.openDialog());
     const recent = this.recent();
-    const list = el("div", { class: "recent" });
-    for (const p of recent.slice(0, 6)) {
-      const b = el("button", {}, el("span", { text: basename(p) }), el("span", { class: "path", text: p }));
-      b.addEventListener("click", () => this.open([{ name: basename(p), path: p }]));
-      list.append(b);
-    }
+    const shelf = el("div", { class: "bx recent" });
+    if (recent.length) {
+      shelf.append(el("div", { class: "h", text: "Recent" }));
+      for (const p of recent.slice(0, 4)) {
+        const dir = p.replace(/[\\/][^\\/]*$/, "");
+        const b = el("button", { title: p }, el("span", { class: "n", text: basename(p) }), el("span", { class: "d", text: basename(dir) || dir }));
+        b.addEventListener("click", () => this.open([{ name: basename(p), path: p }]));
+        shelf.append(b);
+      }
+    } else shelf.append(el("div", { class: "drop", text: "Or drop a file here" }));
     box.append(el("div", { class: "welcome" },
-      el("div", { class: "mark" }, svg(LOGO, 44)),
-      el("h1", { text: "Bento" }),
-      el("div", { class: "buttons" }, open, blank),
-      el("div", { class: "hint", text: "Or drop a file anywhere in this window." }),
-      recent.length ? el("h2", { text: "Recent" }) : null,
-      recent.length ? list : null,
+      el("div", { class: "wordmark" }, svg(LOGO, 22), el("span", { text: "Bento" })),
+      el("div", { class: "bento-box" }, blank, open, shelf),
     ));
   }
 
@@ -1340,7 +1375,7 @@ export class App {
       row("Theme", `Follow ${osName}, or pick one.`, seg([["system", "System"], ["light", "Light"], ["dark", "Dark"]], this.theme(), (v) => this.setTheme(v as Theme))),
       row("Accent colour", "Selections, highlights and buttons.", el("div", { class: "accent-wrap" }, accent, accentName)),
       row("Gridlines", "How strongly the lines between cells show. The header edges always stay.", el("div", { class: "slider-wrap" }, grid, gridVal)),
-      row("Toolbar", keys("Ctrl+Shift+F also shows and hides it."), sw(!document.getElementById("app")!.classList.contains("toolbar-hidden"), (v) => this.setToolbar(v))),
+      row("Toolbar", keys("Ctrl+J also shows and hides it."), sw(!document.getElementById("app")!.classList.contains("toolbar-hidden"), (v) => this.setToolbar(v))),
     );
 
     /* Editing */
@@ -1445,7 +1480,7 @@ export class App {
       ["Files & view", [
         ["New", keys("Ctrl+N")], ["Open", keys("Ctrl+O")], ["Save", keys("Ctrl+S")], ["Save as", keys("Ctrl+Shift+S")], ["Export CSV", keys("Ctrl+E")],
         ["Find", keys("Ctrl+F")], ["Find and replace", keys("Ctrl+H")], ["Next file", keys("Ctrl+Tab")], ["Close file", keys("Ctrl+W")],
-        ["Zoom", keys("~Ctrl + scroll")], ["Hide the toolbar", keys("Ctrl+Shift+F")], ["Preferences", keys("Ctrl+,")],
+        ["Zoom", keys("~Ctrl + scroll")], ["Show / hide the toolbar", keys("Ctrl+J")], ["Preferences", keys("Ctrl+,")],
       ]],
     ];
     const keyEl = (combo: string) => {
@@ -2163,7 +2198,7 @@ export class App {
     localStorage.setItem("bento.toolbar", show ? "shown" : "hidden");
     document.getElementById("app")!.classList.toggle("toolbar-hidden", !show);
     const b = $("toolbar-toggle");
-    b.title = show ? keys("Hide the toolbar (Ctrl+Shift+F)") : keys("Show the toolbar (Ctrl+Shift+F)");
+    b.title = show ? keys("Hide the toolbar (Ctrl+J)") : keys("Show the toolbar (Ctrl+J)");
     b.classList.toggle("flipped", !show);
   }
 
@@ -2375,7 +2410,7 @@ export class App {
       }
       else if (d && ctrl && e.key === "\\") { e.preventDefault(); this.applyFormat(() => ({}), "Clear formatting"); }
       else if (ctrl && k === "w") { e.preventDefault(); if (d) this.closeDoc(d); }
-      else if (ctrl && e.shiftKey && k === "f") { e.preventDefault(); this.setToolbar(document.getElementById("app")!.classList.contains("toolbar-hidden")); }
+      else if (ctrl && !e.altKey && ((k === "j" && !e.shiftKey) || (e.shiftKey && k === "f"))) { e.preventDefault(); this.setToolbar(document.getElementById("app")!.classList.contains("toolbar-hidden")); }
       else if (ctrl && k === "f") { e.preventDefault(); if (d) this.find.open(false); }
       else if (ctrl && k === "h" && (!isMac || e.shiftKey)) { e.preventDefault(); if (d) this.find.open(true); }
       else if (e.ctrlKey && e.key === "Tab") { // Control+Tab on a Mac too
@@ -2424,7 +2459,20 @@ export class App {
   }
 }
 
+
 const LOGO = `<rect x="2" y="2" width="20" height="20" rx="5" fill="#d97757"/><rect x="5.2" y="5.2" width="6.2" height="13.6" rx="1.6" fill="#fbf9f4"/><rect x="12.6" y="5.2" width="6.2" height="6.2" rx="1.6" fill="#fbf9f4"/><rect x="12.6" y="12.6" width="6.2" height="6.2" rx="1.6" fill="#fbf9f4" opacity=".55"/>`;
+
+/** A few empty cells with one selected: the picture on the "New sheet" compartment. */
+function newSheetArt(): SVGElement {
+  let lines = "";
+  // Drawn at the compartment's own size (about 324×300) in cells the shape
+  // of real ones; inner lines only, so its edges close the outer cells.
+  for (let x = 81; x < 324; x += 81) lines += `<path d="M${x} 0V300"/>`;
+  for (let y = 32; y < 300; y += 32) lines += `<path d="M0 ${y}H324"/>`;
+  const wrap = document.createElement("span");
+  wrap.innerHTML = `<svg class="art" viewBox="0 0 324 300" preserveAspectRatio="xMinYMin slice" aria-hidden="true"><g class="lines">${lines}</g><rect class="sel" x="81" y="64" width="81" height="32" rx="1"/><circle class="handle" cx="162" cy="96" r="2.6"/></svg>`;
+  return wrap.firstElementChild as SVGElement;
+}
 
 function svg(inner: string, size: number, cls = ""): SVGElement {
   const vb = size === 12 ? "0 0 12 12" : "0 0 24 24";

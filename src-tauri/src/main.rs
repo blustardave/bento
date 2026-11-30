@@ -224,6 +224,35 @@ fn import_recent(app: tauri::AppHandle, state: tauri::State<'_, AccessState>, pa
 /// restarts Bento itself; elsewhere it's up to us).
 #[tauri::command]
 fn restart_app(app: tauri::AppHandle) {
+    // On a Mac, `restart()` starts the new binary directly while this copy is
+    // still running: single-instance hands it off to us and it never shows a
+    // window, and a process started that way isn't brought to the front. So
+    // wait for this copy to exit, then reopen the app bundle through
+    // LaunchServices (`open`), exactly as if it had been clicked in the Dock.
+    #[cfg(target_os = "macos")]
+    {
+        let bundle = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.ancestors().nth(3).map(|p| p.to_path_buf()))
+            .filter(|p| p.extension().map_or(false, |e| e == "app"));
+        if let Some(bundle) = bundle {
+            let pid = std::process::id().to_string();
+            let spawned = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; exec /usr/bin/open "$2""#)
+                .arg("sh")
+                .arg(pid)
+                .arg(bundle)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+            if spawned.is_ok() {
+                app.exit(0);
+                return;
+            }
+        }
+    }
     app.restart();
 }
 
@@ -426,6 +455,15 @@ fn main() {
                     if let Some(w) = _app.get_webview_window("main") {
                         api.prevent_exit();
                         let _ = w.close();
+                    }
+                }
+                // Clicking the Dock icon with no window showing brings it back.
+                #[cfg(target_os = "macos")]
+                tauri::RunEvent::Reopen { has_visible_windows: false, .. } => {
+                    if let Some(w) = _app.get_webview_window("main") {
+                        let _ = w.unminimize();
+                        let _ = w.show();
+                        let _ = w.set_focus();
                     }
                 }
                 _ => {}
