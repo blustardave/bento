@@ -129,7 +129,10 @@ function addFormulaJs() {
       cat,
       spills: ARRAY_FNS.has(name),
       fn: (a) => {
-        try { return fromJs(f(...a.map(toJs))); } catch { return ERR.value; }
+        // Read the arguments outside the try: reading a range can evaluate
+        // other cells, and a "too deep, retry later" signal must get through.
+        const args = a.map(toJs);
+        try { return fromJs(f(...args)); } catch { return ERR.value; }
       },
     };
     FUNCS[name] = spec;

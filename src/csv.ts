@@ -47,27 +47,46 @@ export function sniffDelimiter(text: string, filename = ""): Delimiter {
  * CSV opens, so sorting and filtering leave it alone (and it's visibly
  * different, so a wrong guess is easy to spot and unfreeze).
  *
- * Headings: every filled cell in row 1 is text (not a number or date), the
- * row isn't sparse, no heading repeats, and either some column changes
- * kind below it (text over numbers) or none of the headings recur below.
+ * Headings: the row isn't sparse, no heading repeats, at least one heading
+ * is text, and the only numeric headings are years ("Region,2023,2024").
+ * Then it needs evidence, column by column, that row 1 is a different kind
+ * of thing from the rows below: text over numbers settles it; otherwise
+ * columns vote (a heading over fixed-width codes, or plain words over
+ * values with digits or @ in them; a heading that reads like a field name,
+ * "Email" or "first_name", counts too), and the headings mustn't recur below.
+ * A list that's text all the way down (names, say) stays unfrozen.
  */
+const FIELD_WORDS = /^(?:(?:first|last|full|user|display|company|product|item|file|sheet|customer|client)[ _-]?)?(?:names?|surname|e-?mails?|phones?|mobile|address(?:es)?|city|town|country|county|state|region|postcode|zip|dates?|times?|ids?|codes?|types?|category|categories|description|notes?|title|status|amount|price|cost|qty|quantity|total|count|year|month|day|age|gender|company|url|website|link|value|key|label|tags?|comments?|score|rank|size|colou?r|owner|team|role|department)$/i;
+/** "Email", "first_name", "createdAt": text that reads like a column name. */
+const fieldLike = (h: string) => FIELD_WORDS.test(h) || /^[a-z]+(?:_[a-z0-9]+)+$/.test(h) || /^[a-z]+(?:[A-Z][a-z0-9]*)+$/.test(h);
+
 export function looksLikeHeader(rows: string[][], isNumber: (s: string) => boolean): boolean {
   if (rows.length < 2) return false;
-  const head = rows[0];
-  const filled = head.filter((v) => v.trim() !== "");
+  const head = rows[0].map((v) => v.trim());
+  const filled = head.filter((v) => v !== "");
   if (!filled.length || filled.length < head.length / 2) return false;
-  if (filled.some((v) => isNumber(v) || /^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}/.test(v.trim()))) return false;
-  if (new Set(filled.map((v) => v.trim().toLowerCase())).size !== filled.length) return false;
+  const numeric = (v: string) => isNumber(v) || /^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}/.test(v);
+  const year = (v: string) => /^(19|20)\d\d$/.test(v);
+  if (filled.some((v) => numeric(v) && !year(v)) || filled.every(numeric)) return false;
+  if (new Set(filled.map((v) => v.toLowerCase())).size !== filled.length) return false;
   const body = rows.slice(1, 51);
-  // Strong sign: text on top of a column that's mostly numbers.
+  const marked = (v: string) => /[\d@]/.test(v);
+  let votes = 0;
+  for (const h of filled) if (fieldLike(h)) votes++;
   for (let c = 0; c < head.length; c++) {
-    if (!head[c]?.trim()) continue;
-    const vals = body.map((r) => r[c] ?? "").filter((v) => v.trim() !== "");
-    if (vals.length && vals.filter(isNumber).length >= vals.length * 0.8) return true;
+    const h = head[c];
+    if (!h || numeric(h)) continue;
+    const vals = body.map((r) => (r[c] ?? "").trim()).filter((v) => v !== "");
+    if (!vals.length) continue;
+    // Strong sign: text on top of a column that's mostly numbers.
+    if (vals.filter(isNumber).length >= vals.length * 0.8) return true;
+    const len = vals[0].length;
+    if (vals.length >= 2 && vals.every((v) => v.length === len)) votes += h.length === len ? -1 : 1;
+    else if (!marked(h) && vals.filter(marked).length >= vals.length * 0.8) votes++;
   }
-  // All text: a heading wouldn't normally appear again in its own column.
-  if (rows.length < 3) return false;
-  return head.every((h, c) => !h.trim() || !body.some((r) => (r[c] ?? "").trim().toLowerCase() === h.trim().toLowerCase()));
+  if (votes <= 0) return false;
+  // A heading wouldn't normally appear again in its own column.
+  return head.every((h, c) => !h || !body.some((r) => (r[c] ?? "").trim().toLowerCase() === h.toLowerCase()));
 }
 
 export function sniffLineEnding(text: string): LineEnding {

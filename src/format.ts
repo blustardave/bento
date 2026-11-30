@@ -12,12 +12,16 @@ export type DateFmt = "iso" | "dmy" | "mdy" | "long";
 export type Rotation = "stack" | "up";
 
 export interface NumFmt {
-  k: "num" | "pct" | "cur" | "date" | "text";
+  k: "num" | "pct" | "cur" | "date" | "time" | "text";
   dp?: number;     // decimal places (undefined = as typed)
   sep?: boolean;   // thousands separators
   cur?: string;    // currency symbol
   date?: DateFmt;
+  time?: TimeFmt;
 }
+
+/** "hm" 09:30, "hms" 09:30:15, "dt" 2026-11-30 09:30. */
+export type TimeFmt = "hm" | "hms" | "dt";
 
 export interface Style {
   b?: boolean;
@@ -89,6 +93,40 @@ export function parseDate(text: string): Date | null {
   return null;
 }
 
+const TIME_RE = /^(\d{1,4}):(\d{2})(?::(\d{2}(?:\.\d+)?))?\s*([ap])?\.?(?:m\.?)?$/i;
+
+/** A time of day as a fraction of a day: "9:30" → 0.3958, "9:30 pm", "17:45:10". Hours past 24 are allowed (durations). */
+export function parseTime(text: string): number | null {
+  const m = TIME_RE.exec(text.trim());
+  if (!m) return null;
+  let h = +m[1];
+  const min = +m[2], sec = m[3] ? +m[3] : 0;
+  if (min > 59 || sec >= 60) return null;
+  if (m[4]) {
+    if (h < 1 || h > 12) return null;
+    h = (h % 12) + (m[4].toLowerCase() === "p" ? 12 : 0);
+  }
+  return (h * 3600 + min * 60 + sec) / 86400;
+}
+
+/**
+ * A date, time, or date-and-time written as text → a spreadsheet serial
+ * (days since 1899-12-30, time as the fraction). Plain numbers are left to
+ * the caller. Null if it isn't one.
+ */
+export function textSerial(text: string): number | null {
+  const t = text.trim();
+  if (!/\d/.test(t)) return null;
+  const tm = parseTime(t);
+  if (tm !== null) return tm;
+  const m = /^(.*?\d)(?:[ T]+(\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(?:[ap]\.?m?\.?)?))?$/i.exec(t);
+  if (!m || !Number.isNaN(parseNum(m[1]))) return null;
+  const d = parseDate(m[1]);
+  if (!d) return null;
+  const day = Math.round((d.getTime() - Date.UTC(1899, 11, 30)) / 86400000);
+  return day + (m[2] ? parseTime(m[2]) ?? 0 : 0);
+}
+
 function mk(y: number, mo: number, d: number): Date | null {
   if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
   const dt = new Date(Date.UTC(y, mo - 1, d));
@@ -120,6 +158,16 @@ export function applyNumFmt(text: string, nf: NumFmt | undefined): string {
   if (nf.k === "date") {
     const d = parseDate(text);
     return d ? formatDate(d, nf.date ?? "iso") : text;
+  }
+  if (nf.k === "time") {
+    const n = parseNum(text);
+    const v = Number.isNaN(n) ? textSerial(text) : n;
+    if (v === null || v < 0) return text;
+    const secs = Math.round((v - Math.floor(v)) * 86400) % 86400;
+    const hm = `${pad2(Math.floor(secs / 3600))}:${pad2(Math.floor(secs / 60) % 60)}`;
+    if (nf.time === "hms") return `${hm}:${pad2(secs % 60)}`;
+    if (nf.time === "dt") return v >= 1 ? `${formatDate(new Date(Date.UTC(1899, 11, 30) + Math.floor(v) * 86400000), "iso")} ${hm}` : hm;
+    return hm;
   }
   const n = parseNum(text);
   if (Number.isNaN(n)) return text;

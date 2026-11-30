@@ -2,7 +2,7 @@
  * Formula language core: values, tokens, parsing and coercions.
  * The engine (formula.ts) evaluates; functions.ts holds the library.
  * ------------------------------------------------------------------ */
-import { parseDate } from "./format";
+import { textSerial } from "./format";
 import { colIndex, parseNum } from "./util";
 
 export class FErr {
@@ -126,16 +126,9 @@ export function toNum(v: Val): number | FErr {
   if (v === "") return 0;
   const n = parseNum(v);
   if (!Number.isNaN(n)) return n;
-  if (DATEISH.test(v.trim())) {
-    const d = parseDate(v);
-    if (d) {
-      let s = serialOf(d);
-      const t = /(\d{1,2}):(\d{2})(?::(\d{2}))?\s*$/.exec(v);
-      if (t) s += (+t[1] * 3600 + +t[2] * 60 + +(t[3] ?? 0)) / 86400;
-      return s;
-    }
-  }
-  return ERR.value;
+  // Dates, times and date-times written as text: "2026-11-30", "9:30 pm", "30/11/2026 14:05".
+  const s = textSerial(v);
+  return s === null ? ERR.value : s;
 }
 
 export function toStr(v: Val): string {
