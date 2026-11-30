@@ -115,17 +115,45 @@ export class App {
     onOpenFiles((paths) => this.open(paths.map((p) => ({ name: basename(p), path: p }))));
     windowControls.onCloseRequested(() => this.confirmQuit());
     const check = $("check-btn");
-    const updater = initUpdater((version, install) => {
-      const btn = $("update-btn");
-      check.hidden = true;
-      btn.hidden = false;
-      btn.title = `Bento ${version} is ready to install`;
-      btn.onclick = async () => {
-        // Give unsaved work a chance to be saved first.
-        if (!(await this.confirmQuit())) return;
-        btn.textContent = "Updating…";
-        try { await install(); } catch (e) { toast(`Update failed: ${e}`, true); btn.textContent = "Update ready · Restart"; }
-      };
+    const pill = $("update-btn");
+    const updater = initUpdater({
+      found: (version) => {
+        check.hidden = true;
+        pill.hidden = false;
+        pill.className = "update-pill downloading";
+        pill.textContent = "Downloading update";
+        pill.title = `Downloading Bento ${version}`;
+        pill.onclick = null;
+        pill.style.setProperty("--p", "0");
+      },
+      progress: (f) => {
+        pill.classList.toggle("indeterminate", f === null);
+        if (f !== null) {
+          pill.style.setProperty("--p", String(f));
+          pill.title = pill.title.replace(/ · \d+%$/, "") + ` · ${Math.round(f * 100)}%`;
+        }
+      },
+      failed: () => { pill.hidden = true; check.hidden = !isTauri; },
+      ready: (version, _notes, install) => {
+        pill.className = "update-pill";
+        pill.textContent = "Restart to update";
+        pill.title = `Bento ${version} is ready to install`;
+        pill.onclick = async () => {
+          const go = await modal(`Bento ${version} is ready`,
+            "Restart now to finish updating. It takes a few seconds, and you'll be asked about any unsaved changes first.",
+            [{ label: "Later", value: false }, { label: "Restart now", value: true, primary: true }]);
+          if (!go) return;
+          // Give unsaved work a chance to be saved first.
+          if (!(await this.confirmQuit())) return;
+          const box = el("div", { class: "modal installing", role: "alertdialog", "aria-busy": "true" },
+            el("h3", { text: `Installing Bento ${version}…` }),
+            el("p", { text: "Bento will reopen by itself when it's done." }),
+            el("div", { class: "bar" }, el("div")));
+          const scrim = el("div", { class: "scrim" }, box);
+          document.body.append(scrim);
+          try { await install(); } catch (e) { scrim.remove(); toast(`Update failed: ${e}`, true); }
+        };
+      },
     });
     if (!isTauri) check.hidden = true;
     check.addEventListener("click", async () => {
@@ -278,8 +306,8 @@ export class App {
       if (this.active !== doc) this.activate(doc);
       const why = autoSaveFailed ? `AutoSave couldn't write to ${doc.name}, so your latest changes aren't saved yet.` : "Your changes will be lost if you don't save them.";
       const choice = await modal(`Save changes to ${doc.name}?`, why, [
+        { label: "Don't save", value: "discard", aside: true },
         { label: "Cancel", value: "cancel" },
-        { label: "Don't save", value: "discard" },
         { label: "Save", value: "save", primary: true },
       ]);
       if (choice === null || choice === "cancel") return false;
@@ -427,7 +455,7 @@ export class App {
     if (lost.length && !lost.every((l) => ok.split("|").includes(l))) {
       const choice = await modal(`Save ${doc.name} as plain CSV?`,
         `A CSV only holds the values in this sheet, so the ${lost.join(", ")} won't be kept. To keep everything, save a Bento copy instead.`,
-        [{ label: "Cancel", value: "cancel" as const }, { label: "Save a Bento copy…", value: "bento" as const }, { label: "Save CSV", value: "csv" as const, primary: true }]);
+        [{ label: "Save a Bento copy…", value: "bento" as const, aside: true }, { label: "Cancel", value: "cancel" as const }, { label: "Save CSV", value: "csv" as const, primary: true }]);
       if (choice === null || choice === "cancel") return "cancel";
       if (choice === "bento") return "bento";
       this.csvLossOk.set(doc.book, key);
@@ -1340,7 +1368,7 @@ export class App {
       row("Theme", `Follow ${osName}, or pick one.`, seg([["system", "System"], ["light", "Light"], ["dark", "Dark"]], this.theme(), (v) => this.setTheme(v as Theme))),
       row("Accent colour", "Selections, highlights and buttons.", el("div", { class: "accent-wrap" }, accent, accentName)),
       row("Gridlines", "How strongly the lines between cells show. The header edges always stay.", el("div", { class: "slider-wrap" }, grid, gridVal)),
-      row("Toolbar", keys("Ctrl+Shift+F also shows and hides it."), sw(!document.getElementById("app")!.classList.contains("toolbar-hidden"), (v) => this.setToolbar(v))),
+      row("Toolbar", keys("Ctrl+J also shows and hides it."), sw(!document.getElementById("app")!.classList.contains("toolbar-hidden"), (v) => this.setToolbar(v))),
     );
 
     /* Editing */
@@ -1445,7 +1473,7 @@ export class App {
       ["Files & view", [
         ["New", keys("Ctrl+N")], ["Open", keys("Ctrl+O")], ["Save", keys("Ctrl+S")], ["Save as", keys("Ctrl+Shift+S")], ["Export CSV", keys("Ctrl+E")],
         ["Find", keys("Ctrl+F")], ["Find and replace", keys("Ctrl+H")], ["Next file", keys("Ctrl+Tab")], ["Close file", keys("Ctrl+W")],
-        ["Zoom", keys("~Ctrl + scroll")], ["Hide the toolbar", keys("Ctrl+Shift+F")], ["Preferences", keys("Ctrl+,")],
+        ["Zoom", keys("~Ctrl + scroll")], ["Show / hide the toolbar", keys("Ctrl+J")], ["Preferences", keys("Ctrl+,")],
       ]],
     ];
     const keyEl = (combo: string) => {
@@ -2163,7 +2191,7 @@ export class App {
     localStorage.setItem("bento.toolbar", show ? "shown" : "hidden");
     document.getElementById("app")!.classList.toggle("toolbar-hidden", !show);
     const b = $("toolbar-toggle");
-    b.title = show ? keys("Hide the toolbar (Ctrl+Shift+F)") : keys("Show the toolbar (Ctrl+Shift+F)");
+    b.title = show ? keys("Hide the toolbar (Ctrl+J)") : keys("Show the toolbar (Ctrl+J)");
     b.classList.toggle("flipped", !show);
   }
 
@@ -2375,7 +2403,7 @@ export class App {
       }
       else if (d && ctrl && e.key === "\\") { e.preventDefault(); this.applyFormat(() => ({}), "Clear formatting"); }
       else if (ctrl && k === "w") { e.preventDefault(); if (d) this.closeDoc(d); }
-      else if (ctrl && e.shiftKey && k === "f") { e.preventDefault(); this.setToolbar(document.getElementById("app")!.classList.contains("toolbar-hidden")); }
+      else if (ctrl && !e.altKey && ((k === "j" && !e.shiftKey) || (e.shiftKey && k === "f"))) { e.preventDefault(); this.setToolbar(document.getElementById("app")!.classList.contains("toolbar-hidden")); }
       else if (ctrl && k === "f") { e.preventDefault(); if (d) this.find.open(false); }
       else if (ctrl && k === "h" && (!isMac || e.shiftKey)) { e.preventDefault(); if (d) this.find.open(true); }
       else if (e.ctrlKey && e.key === "Tab") { // Control+Tab on a Mac too
