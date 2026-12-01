@@ -126,25 +126,6 @@ export function rangesGrid(rects: Rect[]): { rows: number[]; cols: number[] } | 
 const CLIP_TYPE = "application/x-bento-clip";
 let copyCount = 0;
 
-/**
- * Move a scroll position by `delta`, stretching past the edges (0 and max)
- * with growing resistance, like a Mac's elastic scrolling. Scrolling back
- * first takes up any stretch. Returns the new position and stretch.
- */
-export function stretch(pos: number, max: number, over: number, delta: number): [number, number] {
-  if (over && delta && Math.sign(delta) !== Math.sign(over)) {
-    const back = Math.sign(delta) * Math.min(Math.abs(delta), Math.abs(over));
-    over += back;
-    delta -= back;
-    if (Math.abs(over) < 0.5) over = 0;
-  }
-  let p = pos + delta;
-  const give = (d: number) => d * 0.45 * Math.max(0, 1 - Math.abs(over) / 180);
-  if (p < 0) { over = Math.max(-180, over + give(p)); p = 0; }
-  else if (p > max) { over = Math.min(180, over + give(p - max)); p = max; }
-  return [p, over];
-}
-
 /** Same clipboard text, whatever the line endings and trailing newline. */
 export function sameClipText(a: string, b: string): boolean {
   const norm = (t: string) => t.replace(/\r\n?/g, "\n").replace(/\n$/, "");
@@ -309,8 +290,6 @@ export class Grid {
       this.settingScroll = true;
       this.scroller.scrollLeft = doc.scrollX;
       this.scroller.scrollTop = this.toScrollTop(doc.scrollY);
-      this.base = { x: doc.scrollX, y: doc.scrollY };
-      this.over = { x: 0, y: 0 };
       requestAnimationFrame(() => (this.settingScroll = false));
     }
     this.invalidate();
@@ -649,62 +628,10 @@ export class Grid {
     this.scroller.scrollLeft = d.scrollX;
     this.scroller.scrollTop = this.toScrollTop(d.scrollY);
     d.scrollX = this.scroller.scrollLeft;
-    this.base = { x: d.scrollX, y: d.scrollY };
     requestAnimationFrame(() => (this.settingScroll = false));
-    this.applyOver();
-  }
-
-  /* ------------------------- trackpad scrolling (Mac) ------------------------- */
-  // A Mac locks scrolling in a scroll box to one direction at a time ("rails"),
-  // so you couldn't scroll diagonally. On a Mac Bento scrolls the sheet from
-  // the wheel deltas itself (both directions at once) and draws the elastic
-  // bounce at the edges itself, consistently for cells and headers.
-
-  /** Scroll position within the sheet; the drawn position adds `over`. */
-  private base = { x: 0, y: 0 };
-  /** How far past an edge the sheet is stretched (negative: past the start). */
-  private over = { x: 0, y: 0 };
-  private wheelAt = 0;
-  private springing = 0;
-
-  /** Handle a wheel/trackpad scroll over the sheet. False: leave it to the browser. */
-  wheelScroll(e: WheelEvent): boolean {
-    const d = this.doc;
-    if (!isMac || !d || e.defaultPrevented) return false;
-    if (this.editing && (e.target === this.editor) && this.editor.scrollHeight > this.editor.clientHeight) return false;
-    e.preventDefault();
-    const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? this.scroller.clientHeight : 1;
-    let dx = e.deltaX * k, dy = e.deltaY * k;
-    if (e.shiftKey && !dx) { dx = dy; dy = 0; } // Shift + mouse wheel goes sideways
-    this.wheelAt = performance.now();
-    const sc = this.scroller;
-    const [x, ox] = stretch(this.base.x, Math.max(0, sc.scrollWidth - sc.clientWidth), this.over.x, dx);
-    const [y, oy] = stretch(this.base.y, this.realMaxY(), this.over.y, dy);
-    this.over = { x: ox, y: oy };
-    if (x !== this.base.x || y !== this.base.y) this.setScroll(x, y);
-    else this.applyOver();
-    if ((ox || oy) && !this.springing) this.springing = requestAnimationFrame(this.spring);
-    return true;
-  }
-
-  /** Ease the stretch back to the edge: slowly while still scrolling, quickly once it stops. */
-  private spring = () => {
-    this.springing = 0;
-    const f = performance.now() - this.wheelAt < 60 ? 0.9 : 0.78;
-    const ease = (o: number) => (Math.abs(o * f) < 0.5 ? 0 : o * f);
-    this.over = { x: ease(this.over.x), y: ease(this.over.y) };
-    this.applyOver();
-    if (this.over.x || this.over.y) this.springing = requestAnimationFrame(this.spring);
-  };
-
-  /** Drawn scroll position = position in the sheet + any bounce. */
-  private applyOver() {
-    const d = this.doc;
-    if (!d) return;
-    d.scrollX = this.base.x + this.over.x;
-    d.scrollY = this.base.y + this.over.y;
     this.invalidate();
   }
+
 
   private resize() {
     this.dpr = window.devicePixelRatio || 1;
@@ -2862,11 +2789,15 @@ export class Grid {
     sc.addEventListener("scroll", () => {
       const d = this.doc;
       if (!d) return;
-      // The scroll box's own position, kept within the sheet (WebKit can
-      // report positions past the edges); any bounce is added by applyOver.
-      this.base.x = clamp(sc.scrollLeft, 0, Math.max(0, sc.scrollWidth - sc.clientWidth));
-      if (!this.settingScroll) this.base.y = this.fromScrollTop(clamp(sc.scrollTop, 0, Math.max(0, sc.scrollHeight - sc.clientHeight)));
-      this.applyOver();
+      d.scrollX = sc.scrollLeft;
+      if (!this.settingScroll) {
+        // A Mac's elastic bounce reports positions past the edges. Keep the
+        // stretch 1:1 on screen: on very long sheets the scroll box is a
+        // scaled-down stand-in, and scaling the stretch would fling the view.
+        const t = sc.scrollTop, inside = clamp(t, 0, Math.max(0, sc.scrollHeight - sc.clientHeight));
+        d.scrollY = this.fromScrollTop(inside) + (t - inside);
+      }
+      this.invalidate();
     });
 
     sc.addEventListener("pointerdown", (e) => {

@@ -2375,7 +2375,7 @@ export class App {
   /** Ctrl + wheel / pinch zoom (see wheelzoom.ts for why it's careful). */
   private onZoomWheel(e: WheelEvent) {
     const a = this.wheelZoom.handle(e, performance.now());
-    if (a.kind === "scroll") { this.grid.wheelScroll(e); return; } // the sheet scrolls (on a Mac, Bento does it, for diagonal scrolling)
+    if (a.kind === "scroll") return; // let the sheet scroll
     e.preventDefault();
     if (a.kind === "step") this.stepZoom(a.dir);
     else if (a.kind === "scale") this.setZoom(this.grid.zoom * a.factor);
