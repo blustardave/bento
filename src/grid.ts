@@ -849,15 +849,29 @@ export class Grid {
     if (this.fc) regions.push([rhw - L, this.bodyTop - L, this.bodyLeft, this.h, false, true]);
     if (this.fb) regions.push([this.bodyLeft - L, this.hh - L, this.w, this.bodyTop, true, false]);
     if (this.fb && this.fc) regions.push([rhw - L, this.hh - L, this.bodyLeft, this.bodyTop, true, true]);
-    const outline = (r: Rect, t: number) => {
+    // Which part of a range a pane shows: only its own rows and columns, so a
+    // range scrolled under a frozen pane never shows through it. Sides cut by
+    // the freeze line aren't drawn (the range carries on in the next pane).
+    let fRows = false, fCols = false;
+    const part = (r: Rect) => {
+      const r0 = fRows ? r.r0 : Math.max(r.r0, this.fb), r1 = fRows ? Math.min(r.r1, this.fb - 1) : r.r1;
+      const c0 = fCols ? r.c0 : Math.max(r.c0, this.fc), c1 = fCols ? Math.min(r.c1, this.fc - 1) : r.c1;
+      if (r0 > r1 || c0 > c1) return null;
       // Box from the grid line before the range to the grid line after it.
-      const x0 = this.colLeft(r.c0) - L, x1 = this.colLeft(r.c1) + this.cw(r.c1);
-      const y0 = this.rowTop(r.r0) - L, y1 = this.rowTop(r.r1) + this.rowH(r.r1);
+      return {
+        x0: this.colLeft(c0) - L, x1: this.colLeft(c1) + this.cw(c1),
+        y0: this.rowTop(r0) - L, y1: this.rowTop(r1) + this.rowH(r1),
+        top: r0 === r.r0, bottom: r1 === r.r1, left: c0 === r.c0, right: c1 === r.c1,
+      };
+    };
+    const outline = (r: Rect, t: number) => {
+      const b = part(r);
+      if (!b) return;
       const T = this.S(t);
-      ctx.fillRect(x0, y0, x1 - x0, T);
-      ctx.fillRect(x0, y1 - T, x1 - x0, T);
-      ctx.fillRect(x0, y0, T, y1 - y0);
-      ctx.fillRect(x1 - T, y0, T, y1 - y0);
+      if (b.top) ctx.fillRect(b.x0, b.y0, b.x1 - b.x0, T);
+      if (b.bottom) ctx.fillRect(b.x0, b.y1 - T, b.x1 - b.x0, T);
+      if (b.left) ctx.fillRect(b.x0, b.y0, T, b.y1 - b.y0);
+      if (b.right) ctx.fillRect(b.x1 - T, b.y0, T, b.y1 - b.y0);
     };
     const main = selRect(d.sel);
     // While dragging out a selection, only the tint and the active cell show
@@ -870,7 +884,9 @@ export class Grid {
     // solid one (as in Sheets), on exactly the same line, never both.
     const copied = this.copiedRects();
     const solid = (r: Rect) => !copied.some((q) => q.r0 === r.r0 && q.c0 === r.c0 && q.r1 === r.r1 && q.c1 === r.c1);
-    for (const [x0, y0, x1, y1] of regions) {
+    for (const [x0, y0, x1, y1, rowsFrozen, colsFrozen] of regions) {
+      fRows = rowsFrozen;
+      fCols = colsFrozen;
       ctx.save();
       ctx.beginPath();
       ctx.rect(x0, y0, x1 - x0, y1 - y0);
@@ -883,10 +899,16 @@ export class Grid {
       ctx.lineWidth = this.S(2);
       ctx.setLineDash([4, 3]);
       for (const r of copied) {
-        const bx0 = this.colLeft(r.c0) - L, bx1 = this.colLeft(r.c1) + this.cw(r.c1);
-        const by0 = this.rowTop(r.r0) - L, by1 = this.rowTop(r.r1) + this.rowH(r.r1);
+        const b = part(r);
+        if (!b) continue;
         const T = this.S(2);
-        ctx.strokeRect(bx0 + T / 2, by0 + T / 2, bx1 - bx0 - T, by1 - by0 - T);
+        const ax = b.x0 + T / 2, bx = b.x1 - T / 2, ay = b.y0 + T / 2, by = b.y1 - T / 2;
+        ctx.beginPath();
+        if (b.top) { ctx.moveTo(ax, ay); ctx.lineTo(bx, ay); }
+        if (b.right) { ctx.moveTo(bx, ay); ctx.lineTo(bx, by); }
+        if (b.bottom) { ctx.moveTo(bx, by); ctx.lineTo(ax, by); }
+        if (b.left) { ctx.moveTo(ax, by); ctx.lineTo(ax, ay); }
+        ctx.stroke();
       }
       ctx.setLineDash([]);
       ctx.restore();
@@ -955,20 +977,23 @@ export class Grid {
         }
       }
     }
-    const selVisible = sel.r1 >= r0 && sel.r0 <= r1;
+    // Only the part of the selection in this pane's rows and columns: a range
+    // scrolled under a frozen pane mustn't show through it.
+    const selVisible = sel.r1 >= r0 && sel.r0 <= r1 && sel.c1 >= c0 && sel.c0 <= c1;
     const selY0 = this.rowTop(Math.max(sel.r0, r0)) - (sel.r0 < r0 ? 3 : 0);
     const selY1 = this.rowTop(Math.min(sel.r1, r1)) + this.rowH(Math.min(sel.r1, r1)) + (sel.r1 > r1 ? 3 : 0);
-    const selX0 = this.colLeft(sel.c0);
-    const selX1 = this.colLeft(sel.c1) + this.cw(sel.c1);
+    const selX0 = this.colLeft(Math.max(sel.c0, c0)) - (sel.c0 < c0 ? 3 : 0);
+    const selX1 = this.colLeft(Math.min(sel.c1, c1)) + this.cw(Math.min(sel.c1, c1)) + (sel.c1 > c1 ? 3 : 0);
     const activeM = this.mergeAt(d.sel.ar, d.sel.ac);
     const single = activeM ? sel.r0 === activeM.r0 && sel.r1 === activeM.r1 && sel.c0 === activeM.c0 && sel.c1 === activeM.c1 : sel.r0 === sel.r1 && sel.c0 === sel.c1;
     if (selVisible && !single) {
       ctx.fillStyle = k.selFill;
       ctx.fillRect(selX0, selY0, selX1 - selX0, selY1 - selY0);
     }
-    const extras = (d.sel.extra ?? []).filter((e) => e.r1 >= r0 && e.r0 <= r1);
+    const extras = (d.sel.extra ?? []).filter((e) => e.r1 >= r0 && e.r0 <= r1 && e.c1 >= c0 && e.c0 <= c1);
     const extraBox = (e: Rect) => {
-      const x0 = this.colLeft(e.c0), x1 = this.colLeft(e.c1) + this.cw(e.c1);
+      const x0 = this.colLeft(Math.max(e.c0, c0)) - (e.c0 < c0 ? 3 : 0);
+      const x1 = this.colLeft(Math.min(e.c1, c1)) + this.cw(Math.min(e.c1, c1)) + (e.c1 > c1 ? 3 : 0);
       const y0 = this.rowTop(Math.max(e.r0, r0)) - (e.r0 < r0 ? 3 : 0);
       const y1 = this.rowTop(Math.min(e.r1, r1)) + this.rowH(Math.min(e.r1, r1)) + (e.r1 > r1 ? 3 : 0);
       return { x0, y0, x1, y1 };
