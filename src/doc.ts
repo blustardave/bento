@@ -1,5 +1,6 @@
 import { Delimiter, LineEnding, serialize } from "./csv";
 import { Encoding } from "./encoding";
+import { isErr } from "./fcore";
 import { Engine, offsetFormula, remapFormula, renameNameInFormula, renameSheetInFormula, shiftFormula } from "./formula";
 import { Style, isEmptyStyle, styleKey, textSerial } from "./format";
 import { maxOf, parseNum, pushAll } from "./util";
@@ -136,6 +137,12 @@ export class Doc {
   scrollX = 0;
   scrollY = 0;
   loading: number | null = null;
+  /**
+   * How a CSV saves cells holding formulas: as the formulas themselves (text
+   * starting with "=") or as their results. null: not decided yet (asked on
+   * save). A CSV whose own cells start with "=" keeps them, so opening and
+   * saving it changes nothing.
+   */
   saveFormulasAs: "values" | "formulas" | null = null;
   /** Where the file came from, so it can be re-read with other settings. */
 
@@ -262,8 +269,9 @@ export class Doc {
     return this.undoStack.length ? this.undoStack[this.undoStack.length - 1] : null;
   }
 
+  /** Does any cell hold a working formula? (Text like "=== Totals ===" doesn't count.) */
   hasFormulas(): boolean {
-    for (const row of this.rows) for (const v of row) if (v.charCodeAt(0) === 61) return true;
+    for (const row of this.rows) for (const v of row) if (v.charCodeAt(0) === 61 && !this.engine.isNotAFormula(v)) return true;
     return false;
   }
 
@@ -1161,18 +1169,27 @@ export class Doc {
       colCount--;
     }
     // Text that merely starts with "=" ("=== Totals ===", "=Notes") isn't a
-    // working formula: write it back as it was, not as #ERROR! / #NAME?.
+    // working formula, and an error isn't a result worth keeping: write
+    // either back as it was, not as #ERROR! / #NAME?.
     const get = asValues
       ? (r: number, c: number) => {
         const raw = this.raw(r, c);
-        return raw.charCodeAt(0) === 61 && this.engine.isNotAFormula(raw) ? raw : this.display(r, c);
+        if (raw.charCodeAt(0) !== 61) return this.display(r, c); // includes results spilled into empty cells
+        return this.engine.isNotAFormula(raw) || isErr(this.engine.value(r, c)) ? raw : this.display(r, c);
       }
       : (r: number, c: number) => this.raw(r, c);
     const width = (r: number) => (this.shortRows.has(this.rows[r]) ? this.rows[r].length : colCount);
     return serialize(rowCount, colCount, get, fmt.delim ?? this.delim, fmt.eol ?? this.eol, this.trailingNewline, width);
   }
 
-  /** Note which rows are shorter than the widest one (call after loading a CSV). */
+  /** Call after loading a CSV: notes how the file was laid out, so saving it changes nothing else. */
+  csvLoaded() {
+    this.markShortRows();
+    // Cells that start with "=" in the file are kept as written, never replaced by results.
+    this.saveFormulasAs = this.rows.some((row) => row.some((v) => v.charCodeAt(0) === 61)) ? "formulas" : null;
+  }
+
+  /** Note which rows are shorter than the widest one. */
   markShortRows() {
     this.shortRows = new WeakSet();
     for (const row of this.rows) if (row.length < this.cols) this.shortRows.add(row);

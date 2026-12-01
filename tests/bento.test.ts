@@ -91,7 +91,7 @@ async function rejects(p: Promise<unknown>): Promise<string | null> {
   }
 
   /* ---- A CSV kept as a recovery copy saves back exactly as it was (D10). ---- */
-  for (const text of ["a,b\n1,2\n\n\n", "a,b,\n1,2,\n", "a,b\n1,2", "a,b,c\n1\n\n2,3\n", "a;b\r1;2\r", "x\n\n"]) {
+  for (const text of ["x\n=1+1\n=AB12\n", "a,b\n1,2\n\n\n", "a,b,\n1,2,\n", "a,b\n1,2", "a,b,c\n1\n\n2,3\n", "a;b\r1;2\r", "x\n\n"]) {
     const bk = emptyBook();
     const d = bk.sheets[0];
     d.delim = sniffDelimiter(text, "f.csv");
@@ -100,7 +100,7 @@ async function rejects(p: Promise<unknown>): Promise<string | null> {
     const p = new CsvParser(text, d.delim);
     while (!p.step(40)) { /* parse */ }
     d.load(p.rows);
-    d.markShortRows();
+    d.csvLoaded();
     eq(d.toText(false), text, `CSV saves back unchanged before recovery: ${JSON.stringify(text)}`);
     const r = await roundTrip(bk);
     eq(r.sheets[0].toText(false), text, `CSV saves back unchanged after recovery: ${JSON.stringify(text)}`);

@@ -178,4 +178,40 @@ const sheets = () => {
   eq(d.raw(4, 0), "=SUM(A1:A3)", "with “In formulas”, the formula itself is edited");
 }
 
+/* Text that only starts with "=" isn't rewritten like a formula (AUDIT.md D2). */
+{
+  const note = "=== see B2 and A1 ===";
+  const words = "=Notes about A2 here";
+  const mk = () => {
+    const d = new Doc("t", null);
+    d.load([["k", "note", "f"], ["2", note, "=A2*10"], ["1", words, "=A3*10"]]);
+    d.frozenRows = 1;
+    return d;
+  };
+  let d = mk();
+  d.sortBy(0, false);
+  eq([d.raw(1, 1), d.raw(2, 1)], [words, note], "sorting moves notes without changing them");
+  eq([d.raw(1, 2), d.raw(2, 2)], ["=A2*10", "=A3*10"], "real formulas still follow their row on sort");
+  d = mk();
+  d.insertRows(1, 1);
+  eq([d.raw(2, 1), d.raw(2, 2)], [note, "=A3*10"], "inserting a row leaves notes alone but shifts formulas");
+  d = mk();
+  d.deleteRows([0]);
+  eq([d.raw(0, 1), d.raw(0, 2)], [note, "=A1*10"], "deleting a row leaves notes alone (no #REF!) but shifts formulas");
+  d = mk();
+  d.insertCols(0, 1);
+  eq([d.raw(1, 2), d.raw(1, 3)], [note, "=B2*10"], "inserting a column leaves notes alone but shifts formulas");
+  d = mk();
+  d.moveBlock("row", 1, 1, 2, d.sel);
+  eq(d.rows.map((r) => r[1]), ["note", words, note], "moving a row leaves notes alone");
+
+  const book = new Book("b", null);
+  const s1 = new Doc("b", null, book); s1.sheetName = "Data"; book.sheets.push(s1);
+  const s2 = new Doc("b", null, book); s2.sheetName = "Other"; book.sheets.push(s2);
+  s1.load([["5"]]);
+  s2.load([["=Data!A1"], ["=== copied from Data!A1 ==="]]);
+  book.renameSheet(s1, "Input");
+  eq([s2.raw(0, 0), s2.raw(1, 0)], ["=Input!A1", "=== copied from Data!A1 ==="], "renaming a sheet leaves notes alone but updates formulas");
+}
+
 done("DATA");

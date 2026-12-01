@@ -8,7 +8,7 @@ import { CsvParser, sniffDelimiter, sniffLineEnding, looksLikeHeader } from "../
 import { decodeBytes, encodeText, unencodable } from "../src/encoding";
 import { Doc, Book } from "../src/doc";
 import { parseNum } from "../src/util";
-import { eq, knownBug, done } from "./assert";
+import { eq, done } from "./assert";
 
 function openAndSave(bytes: Uint8Array, name = "f.csv", edit?: (doc: Doc) => void) {
   const book = new Book(name, "/x/" + name);
@@ -24,7 +24,7 @@ function openAndSave(bytes: Uint8Array, name = "f.csv", edit?: (doc: Doc) => voi
   const p = new CsvParser(text, doc.delim);
   while (!p.step(40)) { /* parse in steps, as the app does */ }
   doc.load(p.rows);
-  doc.markShortRows();
+  doc.csvLoaded();
   doc.frozenRows = looksLikeHeader(p.rows, (s) => !Number.isNaN(parseNum(s))) ? 1 : 0;
   edit?.(doc);
   const out = encodeText(doc.toText(doc.saveFormulasAs !== "formulas"), doc.encoding, doc.bom);
@@ -72,11 +72,17 @@ for (const [name, s] of exact) eq(td.decode(openAndSave(te.encode(s)).out), s, `
 /* ---- Text starting with "=" that was never a formula (D1). ---- */
 {
   const s = "x\n=1+1\n";
-  knownBug("D1", td.decode(openAndSave(te.encode(s)).out), s, "\"=1+1\" text in a CSV is saved back unchanged");
+  eq(td.decode(openAndSave(te.encode(s)).out), s, "\"=1+1\" text in a CSV is saved back unchanged");
   const t = "x\n=AB12\n";
-  knownBug("D1", td.decode(openAndSave(te.encode(t)).out), t, "\"=AB12\" text in a CSV is saved back unchanged");
+  eq(td.decode(openAndSave(te.encode(t)).out), t, "\"=AB12\" text in a CSV is saved back unchanged");
   const u = "x\n=== Totals ===\n";
   eq(td.decode(openAndSave(te.encode(u)).out), u, "\"=== Totals ===\" text is saved back unchanged");
+  for (const f of ["x\n=TODAY()\n", "x\n=RAND()\n", "x\n=Foo()\n", "a,b\n1,=A2*2\n"]) {
+    eq(td.decode(openAndSave(te.encode(f)).out), f, `formula text from the file is saved as written: ${JSON.stringify(f)}`);
+  }
+  const typed = openAndSave(te.encode("a,b\n1,2\n"), "f.csv", (d) => d.setCells([{ r: 1, c: 2, v: "=A2+B2" }, { r: 1, c: 3, v: "=Foo(1)" }]));
+  eq(typed.doc.saveFormulasAs, null, "a CSV with no formulas of its own hasn't decided how to save typed ones");
+  eq(td.decode(typed.out), "a,b,,\n1,2,3,=Foo(1)\n", "saving results: a working formula gives its result, an error keeps the formula text");
 }
 
 /* ---- Smaller layout changes on save (D10). ---- */

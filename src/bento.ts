@@ -55,6 +55,8 @@ interface CsvSettings {
   keepCols?: number;
   /** Rows that were short in the CSV: [row, number of fields]. */
   shortRows?: [number, number][];
+  /** How formulas are saved to the CSV (see Doc.saveFormulasAs). */
+  formulas?: "values" | "formulas";
 }
 
 interface BentoFileV2 {
@@ -139,6 +141,7 @@ export function sheetToData(doc: Doc): SheetData {
     csv: {
       delimiter: doc.delim, lineEnding: doc.eol, encoding: doc.encoding, bom: doc.bom,
       trailingNewline: doc.trailingNewline, keepRows: doc.keepRows, keepCols: doc.keepCols,
+      formulas: doc.saveFormulasAs ?? undefined,
       shortRows: (() => {
         const out: [number, number][] = [];
         doc.rows.forEach((row, r) => { if (doc.shortRows.has(row)) out.push([r, row.length]); });
@@ -214,6 +217,7 @@ export function sheetFromData(doc: Doc, file: SheetData) {
     doc.encoding = ENCODINGS.has(csv.encoding) ? csv.encoding : "utf-8";
     doc.bom = csv.bom === true;
     if (typeof csv.trailingNewline === "boolean") doc.trailingNewline = csv.trailingNewline;
+    if (csv.formulas === "values" || csv.formulas === "formulas") doc.saveFormulasAs = csv.formulas;
     // Rows that only hold layout (blank lines at the end) aren't stored: add them back.
     if (isIndex(csv.keepRows, MAX_ROW + 1)) {
       while (doc.rows.length < csv.keepRows) doc.rows.push([]);

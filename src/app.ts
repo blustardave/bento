@@ -283,7 +283,7 @@ export class App {
       await nextFrame();
     }
     doc.load(p.rows);
-    doc.markShortRows();
+    doc.csvLoaded();
     doc.widths.clear();
     doc.filters.clear();
     doc.view = null;
@@ -461,23 +461,35 @@ export class App {
     if (doc.hasFormatting()) lost.push(doc.objects.length ? "formatting, charts and pictures" : "formatting");
     if (doc.merges.length) lost.push("merged cells");
     if (doc.book.names.size) lost.push("named ranges");
-    // Formulas written as their results are gone from the file for good, so that's a loss too.
-    if (doc.saveFormulasAs !== "formulas" && doc.hasFormulas()) lost.push("formulas (only their results are saved)");
-    let text = doc.toText(doc.saveFormulasAs !== "formulas");
+    // Formulas typed into a CSV can be saved as formulas (text starting with
+    // "=", which spreadsheets read back as formulas) or as their results. Not
+    // decided yet: ask. Saving results loses the formulas, so that's a loss.
+    const formulas = doc.hasFormulas();
+    const askFormulas = formulas && doc.saveFormulasAs === null;
+    if (formulas && doc.saveFormulasAs === "values") lost.push("formulas (only their results are saved)");
+    const asValues = () => doc.saveFormulasAs === "values";
+    let text = doc.toText(asValues());
     const bad = unencodable(text, doc.encoding);
     if (bad.length) lost.push(`characters ${encodingLabel(doc.encoding, doc.bom)} can't hold (${bad.join(" ")}), which become "?"`);
     const key = lost.join("|");
     const ok = this.csvLossOk.get(doc.book) ?? "";
     // Ask again if something new would be lost since the last "yes".
-    if (lost.length && !lost.every((l) => ok.split("|").includes(l))) {
-      const choice = await modal(`Save ${doc.name} as plain CSV?`,
-        `A CSV only holds the values in this sheet, so the ${lost.join(", ")} won't be kept. To keep everything, save a Bento copy instead.`,
-        [{ label: "Save a Bento copy…", value: "bento" as const, aside: true }, { label: "Cancel", value: "cancel" as const }, { label: "Save CSV", value: "csv" as const, primary: true }]);
+    const askLoss = lost.length > 0 && !lost.every((l) => ok.split("|").includes(l));
+    if (askLoss || askFormulas) {
+      const parts: string[] = [];
+      if (askLoss) parts.push(`A CSV only holds the values in this sheet, so the ${lost.join(", ")} won't be kept. To keep everything, save a Bento copy instead.`);
+      if (askFormulas) parts.push("This sheet has formulas. The CSV can keep them as formulas, which Excel and Google Sheets read back as formulas, or hold only their current results.");
+      const choice = await modal(`Save ${doc.name} as plain CSV?`, parts.join(" "),
+        askFormulas
+          ? [{ label: "Save a Bento copy…", value: "bento" as const, aside: true }, { label: "Cancel", value: "cancel" as const },
+            { label: "Save results", value: "values" as const }, { label: "Keep formulas", value: "formulas" as const, primary: true }]
+          : [{ label: "Save a Bento copy…", value: "bento" as const, aside: true }, { label: "Cancel", value: "cancel" as const }, { label: "Save CSV", value: "csv" as const, primary: true }]);
       if (choice === null || choice === "cancel") return "cancel";
       if (choice === "bento") return "bento";
-      this.csvLossOk.set(doc.book, key);
-      // Built again so the text matches the moment the save starts.
-      text = doc.toText(doc.saveFormulasAs !== "formulas");
+      if (choice === "values" || choice === "formulas") doc.saveFormulasAs = choice;
+      if (askLoss) this.csvLossOk.set(doc.book, key);
+      // Built again: the choice may have changed it, and it must match the moment the save starts.
+      text = doc.toText(asValues());
     }
     let clean: boolean;
     try {

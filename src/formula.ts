@@ -5,7 +5,7 @@
  * ------------------------------------------------------------------ */
 import {
   Any, ArrV, ERR, Env, FErr, LamV, Node, RefV, Val, EngineLike,
-  at, dims, formatNumber, isArr, isErr, isLam, isMulti, isOmit, isRef, literal, lookupEnv, parse, rewriteRefs,
+  at, dims, formatNumber, isArr, isErr, isFormulaText, isLam, isMulti, isOmit, isRef, literal, lookupEnv, parse, rewriteRefs,
   scalar, toArr, toNum, toStr, compareOp, COMPARE_OPS, OMIT, dateOf, sheetPrefix, tokenize,
 } from "./fcore";
 import type { Ctx } from "./functions";
@@ -852,7 +852,7 @@ export function renameSheetInFormula(src: string, from: string, to: string): str
 
 /** Replace a defined name used in a formula (not functions or text that happen to match). */
 export function renameNameInFormula(src: string, from: string, to: string): string {
-  if (!src.startsWith("=")) return src;
+  if (!isFormulaText(src)) return src;
   let toks;
   try { toks = tokenize(src.slice(1)); } catch { return src; }
   const body = src.slice(1);
