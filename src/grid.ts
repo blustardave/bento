@@ -866,42 +866,42 @@ export class Grid {
     const am = this.mergeAt(d.sel.ar, d.sel.ac);
     const active: Rect = am ?? { r0: d.sel.ar, c0: d.sel.ac, r1: d.sel.ar, c1: d.sel.ac };
     const single = main.r0 === active.r0 && main.r1 === active.r1 && main.c0 === active.c0 && main.c1 === active.c1;
+    // A range that was just copied gets the dashed outline instead of a
+    // solid one (as in Sheets), on exactly the same line, never both.
+    const copied = this.copiedRects();
+    const solid = (r: Rect) => !copied.some((q) => q.r0 === r.r0 && q.c0 === r.c0 && q.r1 === r.r1 && q.c1 === r.c1);
     for (const [x0, y0, x1, y1] of regions) {
       ctx.save();
       ctx.beginPath();
       ctx.rect(x0, y0, x1 - x0, y1 - y0);
       ctx.clip();
       ctx.fillStyle = k.accent;
-      for (const e of d.sel.extra ?? []) outline(e, L);
-      if (!single && !dragging) outline(main, L);
-      if (!this.editing) outline(active, 2);
+      for (const e of d.sel.extra ?? []) if (solid(e)) outline(e, L);
+      if (!single && !dragging && solid(main)) outline(main, L);
+      if (!this.editing && solid(active)) outline(active, 2);
+      ctx.strokeStyle = k.accent;
+      ctx.lineWidth = this.S(2);
+      ctx.setLineDash([4, 3]);
+      for (const r of copied) {
+        const bx0 = this.colLeft(r.c0) - L, bx1 = this.colLeft(r.c1) + this.cw(r.c1);
+        const by0 = this.rowTop(r.r0) - L, by1 = this.rowTop(r.r1) + this.rowH(r.r1);
+        const T = this.S(2);
+        ctx.strokeRect(bx0 + T / 2, by0 + T / 2, bx1 - bx0 - T, by1 - by0 - T);
+      }
+      ctx.setLineDash([]);
       ctx.restore();
     }
     this.drawFillHandle(main);
-    this.drawCopyOutline();
   }
 
   /** Dashed outline round cells that have been cut (until pasted, Esc, or a change). */
-  /** The dashed outline around what was last copied or cut. */
-  private drawCopyOutline() {
+  /** What was last copied or cut on this sheet, while its dashed outline lasts. */
+  private copiedRects(): Rect[] {
     const d = this.doc, mark = lastCopy?.mark;
-    if (!d || !mark || mark.doc !== d) return;
+    if (!d || !mark || mark.doc !== d) return [];
     // Any change to the sheet ends it (the cells may have moved or changed).
-    if (mark.version !== d.version) { lastCopy!.mark = undefined; return; }
-    const ctx = this.ctx;
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(this.rowHeaderWidth(), this.hh, this.w, this.h);
-    ctx.clip();
-    ctx.strokeStyle = this.colors.accent;
-    ctx.lineWidth = 2;
-    ctx.setLineDash([4, 3]);
-    for (const r of mark.rects) {
-      const x0 = this.colLeft(r.c0), x1 = this.colLeft(r.c1) + this.cw(r.c1);
-      const y0 = this.rowTop(r.r0), y1 = this.rowTop(r.r1) + this.rowH(r.r1);
-      ctx.strokeRect(Math.round(x0) + 1, Math.round(y0) + 1, Math.round(x1 - x0) - 2, Math.round(y1 - y0) - 2);
-    }
-    ctx.restore();
+    if (mark.version !== d.version) { lastCopy!.mark = undefined; return []; }
+    return mark.rects;
   }
 
   private drawCells(r0: number, r1: number, c0: number, c1: number, sel: Rect, frozen: boolean) {
