@@ -137,6 +137,22 @@ const sheets = () => {
   eq(looksLikeHeader([["2023", "2024"], ["5", "6"]], num), false, "only years isn't enough");
 }
 
+/* ---- Undoing an object change undoes just that change ---- */
+{
+  const d = new Doc("t", null);
+  d.load([["a"]]);
+  d.setCells([{ r: 0, c: 0, v: "hello" }], "Edit");
+  const before = d.snapshotObjects();
+  d.objects.push({ id: "img1", kind: "image", img: "x", r: 0, c: 0, dx: 0, dy: 0, w: 10, h: 10 } as never);
+  d.commitObjects(before, "Insert image");
+  d.undo();
+  eq([d.objects.length, d.raw(0, 0)], [0, "hello"], "undo removes the image only");
+  d.redo();
+  eq(d.objects.length, 1, "redo puts it back");
+  d.undo(); d.undo();
+  eq([d.objects.length, d.raw(0, 0)], [0, "a"], "the next undo undoes the edit before it");
+}
+
 /* ---- Times typed as text work in formulas, sort, and format ---- */
 {
   const d = new Doc("t", null);

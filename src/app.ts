@@ -633,6 +633,9 @@ export class App {
   }
 
   /** Rename in place: the tab turns into a little text box. */
+  /** A sheet tab's name is being edited (see renderStatus). */
+  private renamingSheet = false;
+
   private renameSheet(doc: Doc) {
     if (doc.protected) { toast(`"${doc.sheetName}" is protected — unprotect it first`); return; }
     const tab = document.querySelector<HTMLElement>(`.sheet-tab[data-sheet="${doc.book.sheets.indexOf(doc)}"]`);
@@ -640,6 +643,7 @@ export class App {
     if (!tab || !label) return;
     // Edit the name right where it is, so nothing shifts.
     tab.classList.add("renaming");
+    this.renamingSheet = true;
     label.contentEditable = "plaintext-only";
     if (label.contentEditable !== "plaintext-only") label.contentEditable = "true";
     label.spellcheck = false;
@@ -653,13 +657,17 @@ export class App {
     const finish = (save: boolean) => {
       if (finished) return;
       finished = true;
+      this.renamingSheet = false;
       const v = (label.textContent ?? "").replace(/\s+/g, " ").trim();
       if (save && v && v !== doc.sheetName) {
         if (doc.book.sheets.some((s) => s !== doc && s.sheetName.toLowerCase() === v.toLowerCase())) toast(`There's already a sheet called "${v}"`);
         else { doc.book.renameSheet(doc, v); this.grid.invalidate(); }
       }
       this.render();
-      this.grid.focus();
+      // Back to the sheet, unless the click that ended the rename went somewhere
+      // that takes typing itself (the formula bar, a dialog…).
+      const a = document.activeElement;
+      if (!a || a === document.body || a === label || !a.isConnected) this.grid.focus();
     };
     label.addEventListener("keydown", (e) => {
       e.stopPropagation();
@@ -945,11 +953,15 @@ export class App {
   private renderStatus() {
     const left = $("status-left");
     const dims = $("status-dims");
-    left.textContent = "";
     dims.textContent = "";
     const d = this.active;
+    // The sheet tabs are rebuilt on every status update (autosave, selection
+    // stats…). Never while one is being renamed: that would destroy the name
+    // being typed, read as clicking away, and send the rest of the typing
+    // into a cell.
+    if (!this.renamingSheet) left.textContent = "";
     if (!d || d.loading !== null) { $("status-stats").textContent = ""; return; }
-    this.renderSheetTabs(left);
+    if (!this.renamingSheet) this.renderSheetTabs(left);
     if (d.filters.size) {
       const b = el("button", { class: "item accent", text: "Clear filters", title: "Show all rows" });
       b.addEventListener("click", () => { d.clearFilters(); this.afterStructure(); });
@@ -2363,7 +2375,7 @@ export class App {
   /** Ctrl + wheel / pinch zoom (see wheelzoom.ts for why it's careful). */
   private onZoomWheel(e: WheelEvent) {
     const a = this.wheelZoom.handle(e, performance.now());
-    if (a.kind === "scroll") return; // let the sheet scroll
+    if (a.kind === "scroll") { this.grid.wheelScroll(e); return; } // the sheet scrolls (on a Mac, Bento does it, for diagonal scrolling)
     e.preventDefault();
     if (a.kind === "step") this.stepZoom(a.dir);
     else if (a.kind === "scale") this.setZoom(this.grid.zoom * a.factor);

@@ -78,10 +78,72 @@ interface Editing { r: number; c: number; mode: "replace" | "edit" }
 
 /** Internal clipboard: lets formulas survive copy/paste inside Bento. */
 let lastCopy: {
+  /** Also written to the clipboard (CLIP_TYPE), to recognise this copy when it's pasted. */
+  id: string;
+  /** Which copied columns were hidden (when whole columns were copied). */
+  hiddenCols?: number[];
   tsv: string; raw: string[][]; values: string[][]; styles: Style[][]; rows: number[]; c: number; widths?: number[]; heights?: (number | undefined)[];
+  /** Source column of each copied column, when they weren't side by side (several ranges). */
+  cols?: number[];
+  /** The dashed outline: what was copied, until Esc, a paste or any change to the sheet. */
+  mark?: { doc: Doc; version: number; rects: Rect[] };
   /** Set by Cut: the cells move when pasted (if nothing on the sheet changed in between). */
   cut?: { doc: Doc; version: number; rect: Rect };
 } | null = null;
+
+/**
+ * Several ranges copy together, as in Google Sheets, when they line up into
+ * a grid: every row they use crossed with every column they use is covered
+ * exactly once (A1, A3, C1, C3 → a 2×2 block). The gaps close up when
+ * pasted. Returns the rows and columns, in sheet order, or null if they
+ * don't line up.
+ */
+export function rangesGrid(rects: Rect[]): { rows: number[]; cols: number[] } | null {
+  const uniq = rects.filter((r, i) => rects.findIndex((q) => q.r0 === r.r0 && q.c0 === r.c0 && q.r1 === r.r1 && q.c1 === r.c1) === i);
+  for (let i = 0; i < uniq.length; i++) {
+    for (let j = i + 1; j < uniq.length; j++) {
+      const a = uniq[i], b = uniq[j];
+      if (a.r0 <= b.r1 && b.r0 <= a.r1 && a.c0 <= b.c1 && b.c0 <= a.c1) return null; // overlapping
+    }
+  }
+  const span = (pairs: [number, number][]) => {
+    const set = new Set<number>();
+    for (const [a, b] of pairs) for (let i = a; i <= b; i++) set.add(i);
+    return [...set].sort((x, y) => x - y);
+  };
+  const rows = span(uniq.map((r) => [r.r0, r.r1]));
+  const cols = span(uniq.map((r) => [r.c0, r.c1]));
+  const area = uniq.reduce((n, r) => n + (r.r1 - r.r0 + 1) * (r.c1 - r.c0 + 1), 0);
+  return area === rows.length * cols.length ? { rows, cols } : null;
+}
+
+/**
+ * Private clipboard type carrying the id of Bento's last copy. Recognising a
+ * paste as Bento's own by its text alone is fragile (the system clipboard may
+ * hand text back changed: line endings, trailing blanks), so the id decides
+ * whenever the paste comes with it.
+ */
+const CLIP_TYPE = "application/x-bento-clip";
+let copyCount = 0;
+
+/**
+ * Move a scroll position by `delta`, stretching past the edges (0 and max)
+ * with growing resistance, like a Mac's elastic scrolling. Scrolling back
+ * first takes up any stretch. Returns the new position and stretch.
+ */
+export function stretch(pos: number, max: number, over: number, delta: number): [number, number] {
+  if (over && delta && Math.sign(delta) !== Math.sign(over)) {
+    const back = Math.sign(delta) * Math.min(Math.abs(delta), Math.abs(over));
+    over += back;
+    delta -= back;
+    if (Math.abs(over) < 0.5) over = 0;
+  }
+  let p = pos + delta;
+  const give = (d: number) => d * 0.45 * Math.max(0, 1 - Math.abs(over) / 180);
+  if (p < 0) { over = Math.max(-180, over + give(p)); p = 0; }
+  else if (p > max) { over = Math.min(180, over + give(p - max)); p = max; }
+  return [p, over];
+}
 
 /** Same clipboard text, whatever the line endings and trailing newline. */
 export function sameClipText(a: string, b: string): boolean {
@@ -247,6 +309,8 @@ export class Grid {
       this.settingScroll = true;
       this.scroller.scrollLeft = doc.scrollX;
       this.scroller.scrollTop = this.toScrollTop(doc.scrollY);
+      this.base = { x: doc.scrollX, y: doc.scrollY };
+      this.over = { x: 0, y: 0 };
       requestAnimationFrame(() => (this.settingScroll = false));
     }
     this.invalidate();
@@ -585,7 +649,60 @@ export class Grid {
     this.scroller.scrollLeft = d.scrollX;
     this.scroller.scrollTop = this.toScrollTop(d.scrollY);
     d.scrollX = this.scroller.scrollLeft;
+    this.base = { x: d.scrollX, y: d.scrollY };
     requestAnimationFrame(() => (this.settingScroll = false));
+    this.applyOver();
+  }
+
+  /* ------------------------- trackpad scrolling (Mac) ------------------------- */
+  // A Mac locks scrolling in a scroll box to one direction at a time ("rails"),
+  // so you couldn't scroll diagonally. On a Mac Bento scrolls the sheet from
+  // the wheel deltas itself (both directions at once) and draws the elastic
+  // bounce at the edges itself, consistently for cells and headers.
+
+  /** Scroll position within the sheet; the drawn position adds `over`. */
+  private base = { x: 0, y: 0 };
+  /** How far past an edge the sheet is stretched (negative: past the start). */
+  private over = { x: 0, y: 0 };
+  private wheelAt = 0;
+  private springing = 0;
+
+  /** Handle a wheel/trackpad scroll over the sheet. False: leave it to the browser. */
+  wheelScroll(e: WheelEvent): boolean {
+    const d = this.doc;
+    if (!isMac || !d || e.defaultPrevented) return false;
+    if (this.editing && (e.target === this.editor) && this.editor.scrollHeight > this.editor.clientHeight) return false;
+    e.preventDefault();
+    const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? this.scroller.clientHeight : 1;
+    let dx = e.deltaX * k, dy = e.deltaY * k;
+    if (e.shiftKey && !dx) { dx = dy; dy = 0; } // Shift + mouse wheel goes sideways
+    this.wheelAt = performance.now();
+    const sc = this.scroller;
+    const [x, ox] = stretch(this.base.x, Math.max(0, sc.scrollWidth - sc.clientWidth), this.over.x, dx);
+    const [y, oy] = stretch(this.base.y, this.realMaxY(), this.over.y, dy);
+    this.over = { x: ox, y: oy };
+    if (x !== this.base.x || y !== this.base.y) this.setScroll(x, y);
+    else this.applyOver();
+    if ((ox || oy) && !this.springing) this.springing = requestAnimationFrame(this.spring);
+    return true;
+  }
+
+  /** Ease the stretch back to the edge: slowly while still scrolling, quickly once it stops. */
+  private spring = () => {
+    this.springing = 0;
+    const f = performance.now() - this.wheelAt < 60 ? 0.9 : 0.78;
+    const ease = (o: number) => (Math.abs(o * f) < 0.5 ? 0 : o * f);
+    this.over = { x: ease(this.over.x), y: ease(this.over.y) };
+    this.applyOver();
+    if (this.over.x || this.over.y) this.springing = requestAnimationFrame(this.spring);
+  };
+
+  /** Drawn scroll position = position in the sheet + any bounce. */
+  private applyOver() {
+    const d = this.doc;
+    if (!d) return;
+    d.scrollX = this.base.x + this.over.x;
+    d.scrollY = this.base.y + this.over.y;
     this.invalidate();
   }
 
@@ -834,25 +951,29 @@ export class Grid {
       ctx.restore();
     }
     this.drawFillHandle(main);
-    this.drawCutOutline();
+    this.drawCopyOutline();
   }
 
   /** Dashed outline round cells that have been cut (until pasted, Esc, or a change). */
-  private drawCutOutline() {
-    const d = this.doc, cut = lastCopy?.cut;
-    if (!d || !cut || cut.doc !== d) return;
-    if (cut.version !== d.version) { lastCopy!.cut = undefined; return; }
-    const r = cut.rect, ctx = this.ctx;
-    const x0 = this.colLeft(r.c0), x1 = this.colLeft(r.c1) + this.cw(r.c1);
-    const y0 = this.rowTop(r.r0), y1 = this.rowTop(r.r1) + this.rowH(r.r1);
+  /** The dashed outline around what was last copied or cut. */
+  private drawCopyOutline() {
+    const d = this.doc, mark = lastCopy?.mark;
+    if (!d || !mark || mark.doc !== d) return;
+    // Any change to the sheet ends it (the cells may have moved or changed).
+    if (mark.version !== d.version) { lastCopy!.mark = undefined; return; }
+    const ctx = this.ctx;
     ctx.save();
     ctx.beginPath();
     ctx.rect(this.rowHeaderWidth(), this.hh, this.w, this.h);
     ctx.clip();
     ctx.strokeStyle = this.colors.accent;
-    ctx.lineWidth = 1.5;
-    ctx.setLineDash([5, 3]);
-    ctx.strokeRect(Math.round(x0) + 0.75, Math.round(y0) + 0.75, Math.round(x1 - x0) - 1.5, Math.round(y1 - y0) - 1.5);
+    ctx.lineWidth = 2;
+    ctx.setLineDash([4, 3]);
+    for (const r of mark.rects) {
+      const x0 = this.colLeft(r.c0), x1 = this.colLeft(r.c1) + this.cw(r.c1);
+      const y0 = this.rowTop(r.r0), y1 = this.rowTop(r.r1) + this.rowH(r.r1);
+      ctx.strokeRect(Math.round(x0) + 1, Math.round(y0) + 1, Math.round(x1 - x0) - 2, Math.round(y1 - y0) - 2);
+    }
     ctx.restore();
   }
 
@@ -2382,20 +2503,30 @@ export class Grid {
   copy(cut = false): string | null {
     const d = this.doc;
     if (!d) return null;
-    if (d.sel.extra?.length) { this.hooks.onNotice?.("Copying more than one range at a time isn't supported"); return null; }
-    const s = selRect(d.sel);
-    const cells = (s.r1 - s.r0 + 1) * (s.c1 - s.c0 + 1);
+    // Several ranges: copied together when they line up into a grid (gaps
+    // close up), as in Sheets; otherwise just the last one, and say so.
+    let rects = [selRect(d.sel)];
+    let rowIdx: number[] | null = null, colIdx: number[] | null = null;
+    if (d.sel.extra?.length) {
+      const g = cut ? null : rangesGrid(allRects(d.sel));
+      if (g) { rects = allRects(d.sel); rowIdx = g.rows; colIdx = g.cols; }
+      else this.hooks.onNotice?.(cut ? "Cut works on one range at a time, so only the last one was cut" : "Those ranges don't line up, so only the last one was copied");
+    }
+    const s = rects.length === 1 ? rects[0] : { r0: rowIdx![0], c0: colIdx![0], r1: rowIdx![rowIdx!.length - 1], c1: colIdx![colIdx!.length - 1] };
+    rowIdx ??= Array.from({ length: s.r1 - s.r0 + 1 }, (_, i) => s.r0 + i);
+    colIdx ??= Array.from({ length: s.c1 - s.c0 + 1 }, (_, j) => s.c0 + j);
+    const cells = rowIdx.length * colIdx.length;
     if (cells > 5_000_000) { this.hooks.onNotice?.("That selection is too big to copy (over 5 million cells)"); return null; }
     const raw: string[][] = [];
     const values: string[][] = [];
     const shown: string[][] = [];
     const styles: Style[][] = [];
     const rows: number[] = [];
-    for (let r = s.r0; r <= s.r1; r++) {
+    for (const r of rowIdx) {
       const dr = d.dataRow(r);
       rows.push(dr);
       const a: string[] = [], b: string[] = [], st: Style[] = [], vals: string[] = [];
-      for (let c = s.c0; c <= s.c1; c++) {
+      for (const c of colIdx) {
         const v = d.raw(dr, c);
         const sty = d.style(dr, c);
         a.push(v);
@@ -2410,26 +2541,46 @@ export class Grid {
       styles.push(st);
     }
     const tsv = toTSV(shown);
-    lastCopy = { tsv, raw, values, styles, rows, c: s.c0 };
-    // Whole columns/rows bring their size along when pasted onto whole columns/rows.
-    if (this.isWholeCols(s) && !this.isWholeRows(s)) lastCopy.widths = Array.from({ length: s.c1 - s.c0 + 1 }, (_, j) => d.width(s.c0 + j));
-    if (this.isWholeRows(s) && !this.isWholeCols(s)) lastCopy.heights = rows.map((r) => d.manualHeight(r));
-    // Like Excel and Sheets, cut cells stay put (outlined) until pasted.
-    if (cut) { lastCopy.cut = { doc: d, version: d.version, rect: s }; this.invalidate(); }
+    lastCopy = { id: `${Date.now().toString(36)}-${++copyCount}`, tsv, raw, values, styles, rows, c: colIdx[0] };
+    if (colIdx.length !== s.c1 - s.c0 + 1) lastCopy.cols = colIdx;
+    // Whole columns/rows bring their size along when pasted onto whole columns/rows
+    // (a hidden column keeps its real width, and stays hidden).
+    if (rects.every((r) => this.isWholeCols(r) && !this.isWholeRows(r))) {
+      lastCopy.widths = colIdx.map((c) => d.widths.get(c) ?? DEFAULT_WIDTH);
+      lastCopy.hiddenCols = colIdx.map((c, j) => (d.hidden.has(c) ? j : -1)).filter((j) => j >= 0);
+    }
+    if (rects.every((r) => this.isWholeRows(r) && !this.isWholeCols(r))) lastCopy.heights = rows.map((r) => d.manualHeight(r));
+    // Like Sheets, what was copied keeps a dashed outline until Esc, a paste
+    // or any change to the sheet; cut cells also stay put until pasted.
+    lastCopy.mark = { doc: d, version: d.version, rects };
+    if (cut) lastCopy.cut = { doc: d, version: d.version, rect: s };
+    this.invalidate();
     return tsv;
   }
 
-  paste(text: string, mode: PasteMode = "normal") {
+  private writeClip(dt: DataTransfer | null, text: string) {
+    dt?.setData("text/plain", text);
+    try { if (lastCopy) dt?.setData(CLIP_TYPE, lastCopy.id); } catch { /* custom types unsupported: the text still works */ }
+  }
+
+  /** Bento's copy id that came with a paste event, if any (see CLIP_TYPE). */
+  static clipId(dt: DataTransfer | null): string {
+    try { return dt?.getData(CLIP_TYPE) ?? ""; } catch { return ""; }
+  }
+
+  paste(text: string, mode: PasteMode = "normal", clipId = "") {
     const d = this.doc;
     if (!d) return;
     // Is this what Bento last copied? Compare ignoring line endings: Bento
     // writes CRLF, but a Mac's clipboard hands it back with LF, which used to
     // make every paste on a Mac look like it came from another app (so the
     // formatting, formulas and column widths were dropped).
-    let internal = lastCopy && sameClipText(lastCopy.tsv, text) ? lastCopy : null;
+    let internal = lastCopy && (clipId ? clipId === lastCopy.id : sameClipText(lastCopy.tsv, text)) ? lastCopy : null;
     // A cut that's still current moves the cells (only a plain paste can).
     const cut = internal?.cut && internal.cut.doc === d && internal.cut.version === d.version && mode === "normal" ? internal : null;
     if (mode === "format" && !internal) { this.hooks.onNotice?.("Formatting can only be pasted from cells copied in Bento"); return; }
+    // Pasting ends the dashed "copied" outline (the clipboard still holds the copy).
+    if (lastCopy?.mark) lastCopy.mark = undefined;
     let block = internal ? (mode === "values" ? internal.values : internal.raw) : fromTSV(text);
     let styles = internal?.styles;
     if (mode === "transpose") {
@@ -2458,7 +2609,7 @@ export class Grid {
         let v = fill ? block[0][0] : block[i][j] ?? "";
         if (internal && mode !== "values" && mode !== "transpose" && !cut) {
           const srcR = internal.rows[fill ? 0 : i];
-          const srcC = internal.c + (fill ? 0 : j);
+          const srcC = fill ? internal.c : internal.cols ? internal.cols[j] : internal.c + j;
           v = offsetFormula(v, dr - srcR, s.c0 + j - srcC);
         }
         if (internal && (keepFormat || mode === "format")) {
@@ -2488,6 +2639,12 @@ export class Grid {
         internal.widths.forEach((w, j) => d.widths.set(s.c0 + j, w));
         d.remeasureAll();
         d.commitWidths(before, "Paste column widths");
+        const cols = internal.widths.map((_, j) => s.c0 + j);
+        const hide = new Set((internal.hiddenCols ?? []).map((j) => s.c0 + j));
+        if (cols.some((c) => d.hidden.has(c) !== hide.has(c))) {
+          d.setColumnsHidden(cols.filter((c) => !hide.has(c)), false);
+          if (hide.size) d.setColumnsHidden([...hide], true);
+        }
       }
       if (internal.heights && (this.isWholeRows(s) || (single && s.c0 === 0))) {
         const byH = new Map<number | null, number[]>();
@@ -2630,7 +2787,7 @@ export class Grid {
       case "Backspace": this.clear(); break;
       case "Escape":
         this.matcher = null;
-        if (lastCopy?.cut) lastCopy.cut = undefined; // Esc cancels a cut
+        if (lastCopy?.mark || lastCopy?.cut) { lastCopy.mark = undefined; lastCopy.cut = undefined; this.invalidate(); } // Esc drops the copied outline (and cancels a cut)
         this.invalidate();
         handled = false;
         break;
@@ -2705,9 +2862,11 @@ export class Grid {
     sc.addEventListener("scroll", () => {
       const d = this.doc;
       if (!d) return;
-      d.scrollX = sc.scrollLeft;
-      if (!this.settingScroll) d.scrollY = this.fromScrollTop(sc.scrollTop);
-      this.invalidate();
+      // The scroll box's own position, kept within the sheet (WebKit can
+      // report positions past the edges); any bounce is added by applyOver.
+      this.base.x = clamp(sc.scrollLeft, 0, Math.max(0, sc.scrollWidth - sc.clientWidth));
+      if (!this.settingScroll) this.base.y = this.fromScrollTop(clamp(sc.scrollTop, 0, Math.max(0, sc.scrollHeight - sc.clientHeight)));
+      this.applyOver();
     });
 
     sc.addEventListener("pointerdown", (e) => {
@@ -2918,12 +3077,12 @@ export class Grid {
     this.sink.addEventListener("copy", (e) => {
       const t = this.copy();
       e.preventDefault();
-      if (t !== null) e.clipboardData?.setData("text/plain", t);
+      if (t !== null) this.writeClip(e.clipboardData, t);
     });
     this.sink.addEventListener("cut", (e) => {
       const t = this.copy(true);
       e.preventDefault();
-      if (t !== null) e.clipboardData?.setData("text/plain", t);
+      if (t !== null) this.writeClip(e.clipboardData, t);
     });
     this.sink.addEventListener("paste", (e) => {
       e.preventDefault();
@@ -2934,7 +3093,7 @@ export class Grid {
       // of the copied cells on the clipboard alongside the data, and the data
       // is what's wanted. A picture is pasted only when there's no text.
       const t = e.clipboardData?.getData("text/plain");
-      if (t) { this.paste(t, mode); return; }
+      if (t) { this.paste(t, mode, Grid.clipId(e.clipboardData)); return; }
       const pic = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith("image/"));
       if (pic && this.hooks.onPasteImage) this.hooks.onPasteImage(pic);
     });

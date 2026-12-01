@@ -201,7 +201,15 @@ export class ObjectLayer {
       if (key !== n.key && this.editingText !== o.id) { n.key = key; this.paint(o, n, d, theme); }
       if (n.el.parentElement !== this.el) this.el.append(n.el);
     });
-    for (const [id, n] of this.nodes) if (!seen.has(id)) { n.el.remove(); this.nodes.delete(id); }
+    for (const [id, n] of this.nodes) {
+      if (seen.has(id)) continue;
+      // If the keyboard was on this object (undo just removed it), hand it
+      // back to the sheet, or the next key would go nowhere.
+      const hadFocus = n.el.contains(document.activeElement);
+      n.el.remove();
+      this.nodes.delete(id);
+      if (hadFocus) this.grid.focus();
+    }
     if (this.selected && !seen.has(this.selected)) this.selected = null;
   }
 
@@ -260,6 +268,7 @@ export class ObjectLayer {
     // Scrolling over an object scrolls the sheet underneath.
     node.addEventListener("wheel", (e) => {
       if (e.ctrlKey || e.metaKey) return;
+      if (this.grid.wheelScroll(e)) return;
       e.preventDefault();
       this.grid.scrollBy(e.shiftKey ? e.deltaY : e.deltaX, e.shiftKey ? 0 : e.deltaY);
     }, { passive: false });
