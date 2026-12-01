@@ -17,6 +17,17 @@ export function decodeBytes(bytes: Uint8Array): Decoded {
   if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
     return { text: new TextDecoder("utf-16be").decode(bytes.subarray(2)), encoding: "utf-16be", bom: true };
   }
+  // UTF-16 without a BOM: text that's mostly ASCII has a zero in every other byte.
+  // (Such bytes are valid UTF-8, so this has to be checked first.)
+  const n = Math.min(bytes.length, 4096) & ~1;
+  if (n >= 4) {
+    let evenZero = 0, oddZero = 0;
+    for (let i = 0; i < n; i += 2) { if (!bytes[i]) evenZero++; if (!bytes[i + 1]) oddZero++; }
+    const pairs = n / 2;
+    const enc = oddZero >= pairs * 0.4 && evenZero <= pairs * 0.05 ? "utf-16le"
+      : evenZero >= pairs * 0.4 && oddZero <= pairs * 0.05 ? "utf-16be" : null;
+    if (enc) return { text: new TextDecoder(enc).decode(bytes), encoding: enc, bom: false };
+  }
   try {
     return { text: new TextDecoder("utf-8", { fatal: true }).decode(bytes), encoding: "utf-8", bom: false };
   } catch {
@@ -32,6 +43,9 @@ const CP1252_HIGH: Record<number, number> = {
   0x017d: 0x8e, 0x2018: 0x91, 0x2019: 0x92, 0x201c: 0x93, 0x201d: 0x94, 0x2022: 0x95,
   0x2013: 0x96, 0x2014: 0x97, 0x02dc: 0x98, 0x2122: 0x99, 0x0161: 0x9a, 0x203a: 0x9b,
   0x0153: 0x9c, 0x017e: 0x9e, 0x0178: 0x9f,
+  // Bytes 1252 leaves unassigned decode to the matching control character;
+  // map them back so any byte sequence survives a save unchanged.
+  0x81: 0x81, 0x8d: 0x8d, 0x8f: 0x8f, 0x90: 0x90, 0x9d: 0x9d,
 };
 
 /** Encode text back into the file's original encoding. */
@@ -63,6 +77,21 @@ export function encodeText(text: string, encoding: Encoding, bom: boolean): Uint
     else out[i] = CP1252_HIGH[u] ?? 0x3f; // "?" for characters 1252 can't hold
   }
   return out;
+}
+
+/** Up to `max` distinct characters in `text` that `encoding` can't hold (they'd be saved as "?"). */
+export function unencodable(text: string, encoding: Encoding, max = 5): string[] {
+  if (encoding !== "windows-1252") return [];
+  const out = new Set<string>();
+  for (let i = 0; i < text.length && out.size < max; i++) {
+    const u = text.charCodeAt(i);
+    if (u < 0x80 || (u >= 0xa0 && u <= 0xff) || CP1252_HIGH[u] !== undefined) continue;
+    // Keep a surrogate pair (an emoji) together.
+    const ch = u >= 0xd800 && u <= 0xdbff && i + 1 < text.length ? text.slice(i, i + 2) : text[i];
+    if (ch.length === 2) i++;
+    out.add(ch);
+  }
+  return [...out];
 }
 
 export function encodingLabel(e: Encoding, bom: boolean): string {

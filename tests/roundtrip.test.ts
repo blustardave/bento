@@ -5,12 +5,12 @@
  * copy in step with them until they are pulled out into their own module.
  */
 import { CsvParser, sniffDelimiter, sniffLineEnding, looksLikeHeader } from "../src/csv";
-import { decodeBytes, encodeText } from "../src/encoding";
+import { decodeBytes, encodeText, unencodable } from "../src/encoding";
 import { Doc, Book } from "../src/doc";
 import { parseNum } from "../src/util";
 import { eq, knownBug, done } from "./assert";
 
-function openAndSave(bytes: Uint8Array, name = "f.csv") {
+function openAndSave(bytes: Uint8Array, name = "f.csv", edit?: (doc: Doc) => void) {
   const book = new Book(name, "/x/" + name);
   const doc = new Doc(name, "/x/" + name, book);
   book.sheets.push(doc);
@@ -24,7 +24,9 @@ function openAndSave(bytes: Uint8Array, name = "f.csv") {
   const p = new CsvParser(text, doc.delim);
   while (!p.step(40)) { /* parse in steps, as the app does */ }
   doc.load(p.rows);
+  doc.markShortRows();
   doc.frozenRows = looksLikeHeader(p.rows, (s) => !Number.isNaN(parseNum(s))) ? 1 : 0;
+  edit?.(doc);
   const out = encodeText(doc.toText(doc.saveFormulasAs !== "formulas"), doc.encoding, doc.bom);
   return { out, doc };
 }
@@ -80,11 +82,17 @@ for (const [name, s] of exact) eq(td.decode(openAndSave(te.encode(s)).out), s, `
 /* ---- Smaller layout changes on save (D10). ---- */
 {
   const cr = "a,b\r1,2\r";
-  knownBug("D10", td.decode(openAndSave(te.encode(cr)).out), cr, "CR-only line endings are kept");
+  eq(td.decode(openAndSave(te.encode(cr)).out), cr, "CR-only line endings are kept");
   const ragged = "a,b,c\n1\n2,3\n";
-  knownBug("D10", td.decode(openAndSave(te.encode(ragged)).out), ragged, "short rows are not padded with delimiters");
+  eq(td.decode(openAndSave(te.encode(ragged)).out), ragged, "short rows are not padded with delimiters");
   const blank = "a,b\n\n1,2\n";
-  knownBug("D10", td.decode(openAndSave(te.encode(blank)).out), blank, "a blank line stays blank");
+  eq(td.decode(openAndSave(te.encode(blank)).out), blank, "a blank line stays blank");
+
+  const edited = (s: string, edit: (d: Doc) => void) => td.decode(openAndSave(te.encode(s), "f.csv", edit).out);
+  eq(edited("a,b,c\n1\n", (d) => d.setCells([{ r: 1, c: 2, v: "z" }])), "a,b,c\n1,,z\n", "typing past the end of a short row lengthens it");
+  eq(edited("a,b,c\n1\n", (d) => d.setCells([{ r: 2, c: 0, v: "new" }])), "a,b,c\n1\nnew,,\n", "a new row is written at full width");
+  eq(edited("a,b,c\n1\n", (d) => d.insertCols(0, 1)), ",a,b,c\n,1\n", "inserting a column keeps a short row short");
+  eq(edited("a,b,c\n1\n", (d) => d.sortBy(0, true)), "a,b,c\n1\n", "short rows stay short after sorting");
 }
 
 /* ---- Encodings: bytes must come back byte for byte. ---- */
@@ -93,17 +101,28 @@ const encoded: [string, Uint8Array][] = [
   ["UTF-16BE with BOM", encodeText("a,b\n€,😀\n", "utf-16be", true)],
   ["UTF-8 with BOM", encodeText("a,b\né,2\n", "utf-8", true)],
   ["Windows-1252", encodeText("a,b\ncafé,€\n", "windows-1252", false)],
+  ["UTF-16LE without BOM", encodeText("a,b\nné,€\n", "utf-16le", false)],
+  ["UTF-16BE without BOM", encodeText("a,b\nné,€\n", "utf-16be", false)],
 ];
 for (const [name, b] of encoded) eq(openAndSave(b).out, b, `bytes round trip: ${name}`);
+eq(decodeBytes(encodeText("id,name\n1,x\n", "utf-16le", false)).encoding, "utf-16le", "UTF-16LE without a BOM is detected");
+eq(decodeBytes(te.encode("a\u0000b,c\nplain,text\n")).encoding, "utf-8", "a stray zero byte doesn't make UTF-8 look like UTF-16");
 
 /* ---- Windows-1252 bytes with no character assigned (C2). ---- */
 {
   const b = bytes([0x61, 0x2c, 0x81, 0x8d, 0x0a]); // "a," then two unassigned bytes
   const { out, doc } = openAndSave(b);
   eq(doc.encoding, "windows-1252", "unassigned 1252 bytes decode as Windows-1252");
-  knownBug("C2", out, b, "unassigned 1252 bytes (0x81, 0x8D) survive a save");
+  eq(out, b, "unassigned 1252 bytes (0x81, 0x8D) survive a save");
   const all = bytes([0x41, 0x2c, 0x81, 0x8d, 0x8f, 0x90, 0x9d, 0x0a]);
-  knownBug("C2", openAndSave(all).out, all, "all five unassigned 1252 bytes survive a save");
+  eq(openAndSave(all).out, all, "all five unassigned 1252 bytes survive a save");
+  const every = bytes(Array.from({ length: 256 }, (_, i) => i));
+  eq(encodeText(decodeBytes(every).text, "windows-1252", false), every, "every byte value survives Windows-1252 decode and encode");
 }
+
+/* ---- Characters an encoding can't hold are found before saving (D10). ---- */
+eq(unencodable("café € ok", "windows-1252"), [], "everything in Windows-1252 can be saved");
+eq(unencodable("ok ✓ 日本 😀 ✓", "windows-1252"), ["✓", "日", "本", "😀"], "characters 1252 can't hold, each once, emoji kept whole");
+eq(unencodable("ok ✓ 日本 😀", "utf-8"), [], "UTF-8 can save anything");
 
 done("ROUNDTRIP");

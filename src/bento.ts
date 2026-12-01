@@ -44,7 +44,18 @@ export interface SheetData {
   images?: Record<string, string>;
 }
 
-interface CsvSettings { delimiter: Delimiter; lineEnding: LineEnding; encoding: Encoding; bom: boolean }
+interface CsvSettings {
+  delimiter: Delimiter;
+  lineEnding: LineEnding;
+  encoding: Encoding;
+  bom: boolean;
+  /** How the CSV this sheet came from was laid out, so saving it back changes nothing else. */
+  trailingNewline?: boolean;
+  keepRows?: number;
+  keepCols?: number;
+  /** Rows that were short in the CSV: [row, number of fields]. */
+  shortRows?: [number, number][];
+}
 
 interface BentoFileV2 {
   format: "bento";
@@ -125,21 +136,41 @@ export function sheetToData(doc: Doc): SheetData {
     gridCols: doc.gridCols,
     merges: doc.merges.filter((m) => m.r0 < n).map((m) => [m.r0, m.c0, Math.min(m.r1, n - 1), m.c1]),
     filters: Object.fromEntries([...doc.filters].map(([k, v]) => [String(k), [...v]])),
-    csv: { delimiter: doc.delim, lineEnding: doc.eol, encoding: doc.encoding, bom: doc.bom },
+    csv: {
+      delimiter: doc.delim, lineEnding: doc.eol, encoding: doc.encoding, bom: doc.bom,
+      trailingNewline: doc.trailingNewline, keepRows: doc.keepRows, keepCols: doc.keepCols,
+      shortRows: (() => {
+        const out: [number, number][] = [];
+        doc.rows.forEach((row, r) => { if (doc.shortRows.has(row)) out.push([r, row.length]); });
+        return out.length ? out : undefined;
+      })(),
+    },
   };
 }
 
-const MAX_ROW = 1_048_576, MAX_COL = 16_384;
+// Formulas key cells as row * 65,536 + column, so that's the column limit.
+// Rows have no real limit; the cell cap keeps a crafted file from using up memory.
+const MAX_ROW = 100_000_000, MAX_COL = 65_536, MAX_CELLS = 150_000_000;
 const isIndex = (v: unknown, max: number): v is number => Number.isInteger(v) && (v as number) >= 0 && (v as number) < max;
 const DELIMS = new Set<Delimiter>([",", ";", "\t", "|"]);
 const ENCODINGS = new Set<Encoding>(["utf-8", "utf-16le", "utf-16be", "windows-1252"]);
 
-/** Rows from a file: arrays of strings (anything else becomes text or is dropped). */
+/**
+ * Rows from a file: arrays of strings (anything else becomes text). A sheet
+ * too big to hold is refused rather than cut short: a shortened copy could
+ * later be saved over the original.
+ */
 function cleanRows(v: unknown): string[][] {
   if (!Array.isArray(v)) return [];
-  return v.slice(0, MAX_ROW).map((row) => Array.isArray(row)
-    ? row.slice(0, MAX_COL).map((x) => (typeof x === "string" ? x : x === null || x === undefined ? "" : String(x)))
-    : []);
+  const tooBig = () => new Error("This sheet is too big for Bento to open. Nothing in the file was changed.");
+  if (v.length > MAX_ROW) throw tooBig();
+  let cells = 0;
+  return v.map((row) => {
+    if (!Array.isArray(row)) return [];
+    cells += row.length;
+    if (row.length > MAX_COL || cells > MAX_CELLS) throw tooBig();
+    return row.map((x) => (typeof x === "string" ? x : x === null || x === undefined ? "" : String(x)));
+  });
 }
 
 /**
@@ -178,9 +209,27 @@ export function sheetFromData(doc: Doc, file: SheetData) {
     .map(([k, v]) => [Number(k), new Set(v.filter((x): x is string => typeof x === "string"))]));
   if (file.csv && typeof file.csv === "object") {
     doc.delim = DELIMS.has(file.csv.delimiter) ? file.csv.delimiter : ",";
-    doc.eol = file.csv.lineEnding === "\n" ? "\n" : "\r\n";
-    doc.encoding = ENCODINGS.has(file.csv.encoding) ? file.csv.encoding : "utf-8";
-    doc.bom = file.csv.bom === true;
+    const csv = file.csv;
+    doc.eol = csv.lineEnding === "\n" || csv.lineEnding === "\r" ? csv.lineEnding : "\r\n";
+    doc.encoding = ENCODINGS.has(csv.encoding) ? csv.encoding : "utf-8";
+    doc.bom = csv.bom === true;
+    if (typeof csv.trailingNewline === "boolean") doc.trailingNewline = csv.trailingNewline;
+    // Rows that only hold layout (blank lines at the end) aren't stored: add them back.
+    if (isIndex(csv.keepRows, MAX_ROW + 1)) {
+      while (doc.rows.length < csv.keepRows) doc.rows.push([]);
+      doc.keepRows = csv.keepRows;
+    }
+    if (isIndex(csv.keepCols, MAX_COL + 1) && csv.keepCols > doc.keepCols) {
+      // Empty columns at the right edge aren't stored either.
+      doc.keepCols = doc.cols = csv.keepCols;
+      doc.gridCols = Math.max(doc.gridCols, doc.cols);
+    }
+    for (const entry of Array.isArray(csv.shortRows) ? csv.shortRows : []) {
+      if (!Array.isArray(entry) || !isIndex(entry[0], doc.rows.length) || !isIndex(entry[1], MAX_COL + 1)) continue;
+      const row = doc.rows[entry[0]];
+      while (row.length < entry[1]) row.push("");
+      doc.shortRows.add(row);
+    }
   }
   doc.refreshView();
   const meta = file.rowMeta;
@@ -189,6 +238,11 @@ export function sheetFromData(doc: Doc, file: SheetData) {
       .filter((h): h is [number, number] => Array.isArray(h) && isIndex(h[0], MAX_ROW) && Number.isFinite(h[1]) && h[1] > 0)
       .map(([r, h]) => [r, Math.min(1000, h)] as [number, number]);
     const hidden = (Array.isArray(meta.hidden) ? meta.hidden : []).filter((r) => isIndex(r, MAX_ROW));
+    // Hand-set heights and hidden flags on empty rows past the data need those rows to exist.
+    let last = -1;
+    for (const [r] of heights) if (r > last) last = r;
+    for (const r of hidden) if (r > last) last = r;
+    while (doc.rows.length <= last) doc.rows.push([]);
     doc.setRowMeta(heights, hidden);
   }
 }

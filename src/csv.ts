@@ -1,5 +1,5 @@
 export type Delimiter = "," | ";" | "\t" | "|";
-export type LineEnding = "\r\n" | "\n";
+export type LineEnding = "\r\n" | "\n" | "\r";
 
 export function delimiterLabel(d: Delimiter): string {
   return d === "," ? "Comma" : d === ";" ? "Semicolon" : d === "\t" ? "Tab" : "Pipe";
@@ -91,7 +91,8 @@ export function looksLikeHeader(rows: string[][], isNumber: (s: string) => boole
 
 export function sniffLineEnding(text: string): LineEnding {
   const i = text.indexOf("\n");
-  return i > 0 && text[i - 1] === "\r" ? "\r\n" : i >= 0 ? "\n" : "\r\n";
+  if (i < 0) return text.includes("\r") ? "\r" : "\r\n"; // classic Mac files use CR alone
+  return i > 0 && text[i - 1] === "\r" ? "\r\n" : "\n";
 }
 
 /**
@@ -194,11 +195,15 @@ export function serialize(
   delim: Delimiter,
   eol: LineEnding,
   trailingNewline: boolean,
+  /** How many fields row `r` has, if not `colCount` (rows that were short in the file). */
+  width?: (r: number) => number,
 ): string {
   const parts: string[] = [];
-  const line: string[] = new Array(colCount);
+  const line: string[] = [];
   for (let r = 0; r < rowCount; r++) {
-    for (let c = 0; c < colCount; c++) line[c] = quoteField(get(r, c), delim);
+    const n = width ? Math.min(colCount, width(r)) : colCount;
+    line.length = n;
+    for (let c = 0; c < n; c++) line[c] = quoteField(get(r, c), delim);
     parts.push(line.join(delim));
   }
   let out = parts.join(eol);

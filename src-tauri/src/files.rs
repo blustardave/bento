@@ -2,38 +2,89 @@
 //! Kept apart from main.rs so the code that guards every saved byte can be tested.
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Write `bytes` to `path` without ever leaving a half-written file: write a
-/// temp file next to it, flush it to disk, then swap it in. The original
-/// file's permissions are kept. On failure the temp file is removed.
+/// temp file next to it, flush it to disk, then swap it in.
+///
+/// - A symlink is followed, so the file it points at gets the new contents
+///   and the link stays a link.
+/// - The temp file gets an unpredictable name and is created only if nothing
+///   is there yet, so a planted file or link can't redirect the write.
+/// - A read-only file is refused rather than silently replaced.
+/// - The original file's permissions are kept. On failure the temp file is removed.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".bento-tmp");
-    let tmp = Path::new(&tmp);
+    // The real file behind any symlinks (a new file doesn't exist yet: use the path as given).
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let existing = std::fs::metadata(&target).ok();
+    if let Some(meta) = &existing {
+        if meta.permissions().readonly() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "the file is read-only",
+            ));
+        }
+    }
+    let (tmp, mut f) = create_temp(&target)?;
     let result = (|| -> std::io::Result<()> {
-        let mut f = std::fs::File::create(tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
-        drop(f);
         // Keep the original file's permissions (e.g. read-only for others).
-        if let Ok(meta) = std::fs::metadata(path) {
-            let _ = std::fs::set_permissions(tmp, meta.permissions());
+        if let Some(meta) = &existing {
+            let _ = std::fs::set_permissions(&tmp, meta.permissions());
         }
-        std::fs::rename(tmp, path)?;
+        std::fs::rename(&tmp, &target)?;
         // Make the rename itself durable on systems that need it.
         #[cfg(unix)]
-        if let Some(dir) = path.parent() {
+        if let Some(dir) = target.parent() {
             if let Ok(d) = std::fs::File::open(dir) {
                 let _ = d.sync_all();
             }
         }
         Ok(())
     })();
+    drop(f);
     if result.is_err() {
-        let _ = std::fs::remove_file(tmp);
+        let _ = std::fs::remove_file(&tmp);
     }
     result
+}
+
+/// A new, empty temp file next to `target`, under a name nobody could have guessed.
+fn create_temp(target: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
+    use std::hash::{BuildHasher, Hasher};
+    let dir = target
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut last = None;
+    for attempt in 0..8u32 {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u32(std::process::id());
+        h.write_u32(attempt);
+        h.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0),
+        );
+        let tmp = dir.join(format!(".{}.{:016x}.bento-tmp", name, h.finish()));
+        // create_new never opens an existing file or follows a link.
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
+            Ok(f) => return Ok((tmp, f)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::other("couldn't create a temp file")))
 }
 
 /// The files in an argument list (skipping the program and any flags).
@@ -73,7 +124,6 @@ pub fn percent_decode(s: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     /// A fresh, empty folder for one test.
     fn dir(name: &str) -> PathBuf {
@@ -163,11 +213,9 @@ mod tests {
         assert!(leftovers(&d).is_empty());
     }
 
-    // AUDIT.md D7: saving through a symlink replaces the link with a plain file,
-    // so the real file it points at never gets the edit. Remove #[ignore] when fixed.
+    // AUDIT.md D7: saving through a symlink used to replace the link with a plain file.
     #[cfg(unix)]
     #[test]
-    #[ignore = "known bug D7"]
     fn saving_through_a_symlink_updates_the_real_file() {
         let d = dir("symlink");
         let real = d.join("real.csv");
@@ -189,11 +237,9 @@ mod tests {
         );
     }
 
-    // AUDIT.md D7: a planted "<name>.bento-tmp" symlink makes the save write
-    // through it into any file the user can write. Remove #[ignore] when fixed.
+    // AUDIT.md D7: a planted "<name>.bento-tmp" symlink used to redirect the write.
     #[cfg(unix)]
     #[test]
-    #[ignore = "known bug D7"]
     fn a_planted_temp_symlink_cannot_redirect_the_save() {
         let d = dir("planted");
         let victim = d.join("victim.txt");
@@ -201,12 +247,55 @@ mod tests {
         std::fs::write(&victim, b"precious").unwrap();
         std::fs::write(&p, b"old").unwrap();
         std::os::unix::fs::symlink(&victim, d.join("a.csv.bento-tmp")).unwrap();
-        let _ = atomic_write(&p, b"new");
+        atomic_write(&p, b"new").unwrap();
         assert_eq!(
             std::fs::read(&victim).unwrap(),
             b"precious",
             "the file the link points at is untouched"
         );
+        assert_eq!(
+            std::fs::read(&p).unwrap(),
+            b"new",
+            "the save itself still works"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_file_through_a_folder_symlink_lands_in_the_real_folder() {
+        let d = dir("dirlink");
+        std::fs::create_dir(d.join("real")).unwrap();
+        std::os::unix::fs::symlink(d.join("real"), d.join("link")).unwrap();
+        atomic_write(&d.join("link").join("a.csv"), b"x").unwrap();
+        assert_eq!(std::fs::read(d.join("real").join("a.csv")).unwrap(), b"x");
+        assert!(leftovers(&d.join("real")).is_empty());
+    }
+
+    #[test]
+    fn a_read_only_file_is_refused_not_replaced() {
+        let d = dir("readonly");
+        let p = d.join("a.csv");
+        std::fs::write(&p, b"old").unwrap();
+        let mut perms = std::fs::metadata(&p).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&p, perms.clone()).unwrap();
+        let err = atomic_write(&p, b"new").unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(std::fs::read(&p).unwrap(), b"old");
+        assert!(leftovers(&d).is_empty());
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        let _ = std::fs::set_permissions(&p, perms);
+    }
+
+    #[test]
+    fn two_saves_in_a_row_both_work() {
+        let d = dir("twice");
+        let p = d.join("a.csv");
+        atomic_write(&p, b"one").unwrap();
+        atomic_write(&p, b"two").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"two");
+        assert!(leftovers(&d).is_empty());
     }
 
     #[test]

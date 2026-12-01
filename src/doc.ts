@@ -112,6 +112,12 @@ export class Doc {
   encoding: Encoding = "utf-8";
   bom = false;
   trailingNewline = true;
+  /**
+   * Rows that had fewer fields than the widest row in the opened file (or
+   * were blank lines). They're written back at their own length instead of
+   * being padded with delimiters. Edits that lengthen a row lengthen it here too.
+   */
+  shortRows = new WeakSet<string[]>();
 
   widths = new Map<number, number>();
   hidden = new Set<number>();
@@ -1162,7 +1168,14 @@ export class Doc {
         return raw.charCodeAt(0) === 61 && this.engine.isNotAFormula(raw) ? raw : this.display(r, c);
       }
       : (r: number, c: number) => this.raw(r, c);
-    return serialize(rowCount, colCount, get, fmt.delim ?? this.delim, fmt.eol ?? this.eol, this.trailingNewline);
+    const width = (r: number) => (this.shortRows.has(this.rows[r]) ? this.rows[r].length : colCount);
+    return serialize(rowCount, colCount, get, fmt.delim ?? this.delim, fmt.eol ?? this.eol, this.trailingNewline, width);
+  }
+
+  /** Note which rows are shorter than the widest one (call after loading a CSV). */
+  markShortRows() {
+    this.shortRows = new WeakSet();
+    for (const row of this.rows) if (row.length < this.cols) this.shortRows.add(row);
   }
 
   /** Load parsed rows (from a file). Not undoable. */
@@ -1174,6 +1187,7 @@ export class Doc {
     this.manualHeights = new WeakMap();
     this.manualCount = 0;
     this.hiddenRows = new Set();
+    this.shortRows = new WeakSet();
     this.styles = [NO_STYLE];
     this.styleIds = new Map([["{}", 0]]);
     this.merges = [];
@@ -1297,6 +1311,19 @@ export class Book {
   markSaved() {
     this.structureDirty = false;
     for (const s of this.sheets) s.markSaved();
+  }
+
+  /**
+   * Run a save. `write` must take its snapshot of the file before its first
+   * await. The book is marked saved only if nothing changed while it ran, so
+   * an edit made during a slow write stays unsaved. Returns whether it was.
+   */
+  async saveWith(write: () => Promise<void>): Promise<boolean> {
+    const token = this.token;
+    await write();
+    if (this.token !== token) return false;
+    this.markSaved();
+    return true;
   }
 
   /** A sheet name not already taken: "Sheet2", "Sheet3"… */

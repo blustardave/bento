@@ -1,6 +1,6 @@
 import { CsvParser, Delimiter, LineEnding, looksLikeHeader, sniffDelimiter, sniffLineEnding } from "./csv";
 import { Book, Doc, allRects, selRect } from "./doc";
-import { Encoding, decodeBytes, encodeText } from "./encoding";
+import { Encoding, decodeBytes, encodeText, encodingLabel, unencodable } from "./encoding";
 import { openFilter } from "./filter";
 import { FindPanel } from "./find";
 import { Grid, type PasteMode } from "./grid";
@@ -235,6 +235,16 @@ export class App {
 
   /** Read and parse a file into a doc, with optional overrides. */
   private async load(doc: Doc, ref: FileRef, opts: { delim?: Delimiter; encoding?: Encoding } = {}) {
+    try {
+      await this.loadInto(doc, ref, opts);
+    } catch (e) {
+      // Don't leave the tab stuck on "Reading…" with Save turned off.
+      if (doc.loading !== null) { doc.loading = null; this.render(); }
+      throw e;
+    }
+  }
+
+  private async loadInto(doc: Doc, ref: FileRef, opts: { delim?: Delimiter; encoding?: Encoding }) {
     doc.loading = 0;
     this.renderLoading();
     const bytes = await readFile(ref);
@@ -273,6 +283,7 @@ export class App {
       await nextFrame();
     }
     doc.load(p.rows);
+    doc.markShortRows();
     doc.widths.clear();
     doc.filters.clear();
     doc.view = null;
@@ -333,10 +344,8 @@ export class App {
     if (!book.path || !isBentoPath(book.path)) return false;
     if (this.grid.editing && this.active?.book === book) return false; // wait until the edit is committed
     try {
-      const token = book.token;
-      await writeFile(book.path, await encodeBento(book));
-      // Only mark saved if nothing changed while writing.
-      if (book.token === token) book.markSaved();
+      const path = book.path;
+      await book.saveWith(async () => writeFile(path, await encodeBento(book)));
       this.autoSaveWarned.delete(book.id);
       this.render();
       return true;
@@ -416,8 +425,10 @@ export class App {
       path = await pickSavePath(suggested, "bento");
       if (!path) return false;
     }
+    let clean: boolean;
     try {
-      await writeFile(path, await encodeBento(doc.book));
+      const to = path;
+      clean = await doc.book.saveWith(async () => writeFile(to, await encodeBento(doc.book)));
     } catch (e) {
       // A file from an earlier session that Bento may no longer write to: ask where instead.
       if (isNotAllowed(e) && !saveAs) return this.save(doc, true);
@@ -427,9 +438,12 @@ export class App {
     doc.path = path;
     doc.name = basename(path);
     if (isTauri) doc.source = { name: doc.name, path };
-    doc.book.markSaved();
-    this.autosaver.discard(doc.book.id);
-    this.autosaver.settled(doc.book);
+    // Edited while it was being written: the change isn't on disk yet, so the
+    // file stays unsaved and its recovery copy stays.
+    if (clean) {
+      this.autosaver.discard(doc.book.id);
+      this.autosaver.settled(doc.book);
+    }
     this.addRecent(path);
     this.render();
     toast(`Saved ${doc.name}`);
@@ -449,6 +463,9 @@ export class App {
     if (doc.book.names.size) lost.push("named ranges");
     // Formulas written as their results are gone from the file for good, so that's a loss too.
     if (doc.saveFormulasAs !== "formulas" && doc.hasFormulas()) lost.push("formulas (only their results are saved)");
+    let text = doc.toText(doc.saveFormulasAs !== "formulas");
+    const bad = unencodable(text, doc.encoding);
+    if (bad.length) lost.push(`characters ${encodingLabel(doc.encoding, doc.bom)} can't hold (${bad.join(" ")}), which become "?"`);
     const key = lost.join("|");
     const ok = this.csvLossOk.get(doc.book) ?? "";
     // Ask again if something new would be lost since the last "yes".
@@ -459,18 +476,21 @@ export class App {
       if (choice === null || choice === "cancel") return "cancel";
       if (choice === "bento") return "bento";
       this.csvLossOk.set(doc.book, key);
+      // Built again so the text matches the moment the save starts.
+      text = doc.toText(doc.saveFormulasAs !== "formulas");
     }
+    let clean: boolean;
     try {
-      const text = doc.toText(doc.saveFormulasAs !== "formulas");
-      await writeFile(doc.path!, encodeText(text, doc.encoding, doc.bom));
+      clean = await doc.book.saveWith(() => writeFile(doc.path!, encodeText(text, doc.encoding, doc.bom)));
     } catch (e) {
       if (isNotAllowed(e)) return "bento";
       toast(String(e instanceof Error ? e.message : e), true);
       return "cancel";
     }
-    doc.book.markSaved();
-    this.autosaver.discard(doc.book.id);
-    this.autosaver.settled(doc.book);
+    if (clean) {
+      this.autosaver.discard(doc.book.id);
+      this.autosaver.settled(doc.book);
+    }
     this.addRecent(doc.path);
     this.render();
     toast(`Saved ${doc.name}`);
@@ -492,10 +512,17 @@ export class App {
     this.exportOpts.set(doc, opts);
     const base = (doc.path ?? doc.name).replace(/\.[^.\\/]+$/, "");
     const sheetPart = doc.book.sheets.length > 1 ? ` - ${doc.sheetName}` : "";
+    const text = doc.toText((opts.formulas ?? "values") !== "formulas", { delim: opts.delim, eol: opts.eol });
+    const bad = unencodable(text, opts.encoding);
+    if (bad.length) {
+      const go = await modal(`Export as ${encodingLabel(opts.encoding, opts.bom)}?`,
+        `Some characters can't be saved in ${encodingLabel(opts.encoding, opts.bom)} (${bad.join(" ")}) and will become "?". Choose UTF-8 to keep them.`,
+        [{ label: "Cancel", value: false }, { label: "Export anyway", value: true, primary: true }]);
+      if (!go) return false;
+    }
     const path = await pickSavePath(base + sheetPart + (opts.delim === "\t" ? ".tsv" : ".csv"), "csv");
     if (!path) return false;
     try {
-      const text = doc.toText((opts.formulas ?? "values") !== "formulas", { delim: opts.delim, eol: opts.eol });
       await writeFile(path, encodeText(text, opts.encoding, opts.bom));
       toast(`Exported ${basename(path)}${doc.hasFormatting() ? " (formatting isn't kept in CSV)" : ""}`);
       return true;
@@ -519,7 +546,7 @@ export class App {
       const delim = select("Separator", [[",", "Comma ( , )"], [";", "Semicolon ( ; )"], ["\t", "Tab"], ["|", "Pipe ( | )"]], cur.delim);
       const enc = select("Encoding", [["utf-8", "UTF-8"], ["utf-8-bom", "UTF-8 with BOM (best for Excel)"], ["windows-1252", "Windows-1252"], ["utf-16le", "UTF-16 LE"]],
         cur.encoding === "utf-8" && cur.bom ? "utf-8-bom" : cur.encoding);
-      const eol = select("Line endings", [["\r\n", "Windows (CRLF)"], ["\n", "Mac / Linux (LF)"]], cur.eol);
+      const eol = select("Line endings", [["\r\n", "Windows (CRLF)"], ["\n", "Mac / Linux (LF)"], ...(cur.eol === "\r" ? [["\r", "Classic Mac (CR)"] as [string, string]] : [])], cur.eol);
       const hasF = mode === "export" && doc.hasFormulas();
       const formulas = select("Formulas", [["values", "Export the calculated values"], ["formulas", "Keep formulas as text"]], cur.formulas);
       const ok = el("button", { class: "btn primary", text: mode === "export" ? "Export…" : "Reopen" });

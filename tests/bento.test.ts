@@ -1,7 +1,8 @@
 /* .bento files: everything saved comes back (AUDIT.md T4, C1, D10). */
 import { Doc, Book } from "../src/doc";
 import { encodeBento, decodeBento, sheetToData } from "../src/bento";
-import { eq, ok, knownBug, done } from "./assert";
+import { CsvParser, sniffDelimiter, sniffLineEnding } from "../src/csv";
+import { eq, ok, done } from "./assert";
 
 async function gz(obj: unknown): Promise<Uint8Array> {
   const stream = new Blob([JSON.stringify(obj)]).stream().pipeThrough(new CompressionStream("gzip"));
@@ -76,7 +77,7 @@ async function rejects(p: Promise<unknown>): Promise<string | null> {
     d.load([["a"], ["b"], [""], [""]]);
     d.setRowMeta([[3, 60]], [2]);
     const r = await roundTrip(bk);
-    knownBug("D10", r.sheets[0].rowMeta(), d.rowMeta(), "row height and hidden flag on trailing empty rows come back");
+    eq(r.sheets[0].rowMeta(), d.rowMeta(), "row height and hidden flag on trailing empty rows come back");
   }
 
   /* ---- Wider than Excel's 16,384 columns: nothing is cut off (C1). ---- */
@@ -86,7 +87,38 @@ async function rejects(p: Promise<unknown>): Promise<string | null> {
     const wide = Array.from({ length: 16_385 }, (_, i) => String(i));
     d.load([wide]);
     const r = await roundTrip(bk);
-    knownBug("C1", r.sheets[0].rows[0]?.length, 16_385, "a 16,385-column sheet keeps every column");
+    eq(r.sheets[0].rows[0]?.length, 16_385, "a 16,385-column sheet keeps every column");
+  }
+
+  /* ---- A CSV kept as a recovery copy saves back exactly as it was (D10). ---- */
+  for (const text of ["a,b\n1,2\n\n\n", "a,b,\n1,2,\n", "a,b\n1,2", "a,b,c\n1\n\n2,3\n", "a;b\r1;2\r", "x\n\n"]) {
+    const bk = emptyBook();
+    const d = bk.sheets[0];
+    d.delim = sniffDelimiter(text, "f.csv");
+    d.eol = sniffLineEnding(text);
+    d.trailingNewline = text.length === 0 || text.endsWith("\n") || text.endsWith("\r");
+    const p = new CsvParser(text, d.delim);
+    while (!p.step(40)) { /* parse */ }
+    d.load(p.rows);
+    d.markShortRows();
+    eq(d.toText(false), text, `CSV saves back unchanged before recovery: ${JSON.stringify(text)}`);
+    const r = await roundTrip(bk);
+    eq(r.sheets[0].toText(false), text, `CSV saves back unchanged after recovery: ${JSON.stringify(text)}`);
+  }
+
+  /* ---- More rows than Excel allows: nothing is cut off (C1). ---- */
+  {
+    const bk = emptyBook();
+    bk.sheets[0].load(Array.from({ length: 1_100_001 }, (_, i) => [String(i)]));
+    const r = await roundTrip(bk);
+    eq([r.sheets[0].rows.length, r.sheets[0].rows[1_100_000][0]], [1_100_001, "1100000"], "a 1,100,001-row sheet keeps every row");
+  }
+
+  /* ---- Too big to hold: refused, not cut short. ---- */
+  {
+    const huge = await gz({ format: "bento", version: 2, sheets: [{ rows: [new Array(65_537).fill("x")] }] });
+    const msg = await rejects(decodeBento(huge, emptyBook(), makeSheet(emptyBook())));
+    ok(msg && /too big/.test(msg), "a sheet wider than 65,536 columns is refused with a clear message");
   }
 
   /* ---- Version 1 files (a single sheet at the top level). ---- */

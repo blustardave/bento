@@ -1,4 +1,4 @@
-/* AutoSave and recovery copies (AUDIT.md T2).
+/* AutoSave, recovery copies, and saving while edits happen (AUDIT.md T2, D3).
  * The App's own save paths (Ctrl+S, close, quit) aren't covered yet: they live
  * inside the App class and need pulling out first (AUDIT.md F1). */
 // @fake-native
@@ -111,6 +111,27 @@ function mk(path: string | null, rows: string[][] = [["a"]]) {
   eq(inPlace, b0, "a file over 200,000 rows isn't saved after a short pause");
   now += 30_000; await tick3();
   eq(inPlace, b0 + 1, "a file over 200,000 rows is saved once 30 s have passed");
+
+  /* An edit made while a save is being written stays unsaved (D3). */
+  {
+    const f = mk("/s.bento");
+    f.d.setCells([{ r: 0, c: 0, v: "first" }]);
+    let release!: () => void;
+    let writing!: () => void;
+    const inWrite = new Promise<void>((res) => { writing = res; });
+    const saving = f.b.saveWith(async () => {
+      const bytes = await encodeBento(f.b);
+      await new Promise<void>((res) => { release = res; writing(); });
+      files.set("/s.bento", bytes);
+    });
+    await inWrite;
+    f.d.setCells([{ r: 0, c: 0, v: "typed during the save" }]);
+    release();
+    eq(await saving, false, "saveWith reports that the book changed during the write");
+    ok(f.b.dirty, "the book is still unsaved after an edit during the save");
+    eq(await f.b.saveWith(async () => { files.set("/s.bento", await encodeBento(f.b)); }), true, "a save with no edits during it marks the book saved");
+    ok(!f.b.dirty, "and the book is clean");
+  }
 
   done("AUTOSAVE");
 })();
