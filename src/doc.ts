@@ -22,6 +22,36 @@ export function allRects(s: Sel): Rect[] {
   return [selRect(s), ...(s.extra ?? [])];
 }
 
+/** What's left of `a` once `b` is taken out: up to four ranges (none if `b` covers it). */
+export function subtractRect(a: Rect, b: Rect): Rect[] {
+  if (b.r1 < a.r0 || b.r0 > a.r1 || b.c1 < a.c0 || b.c0 > a.c1) return [a];
+  const out: Rect[] = [];
+  if (b.r0 > a.r0) out.push({ r0: a.r0, r1: b.r0 - 1, c0: a.c0, c1: a.c1 }); // above
+  if (b.r1 < a.r1) out.push({ r0: b.r1 + 1, r1: a.r1, c0: a.c0, c1: a.c1 }); // below
+  const r0 = Math.max(a.r0, b.r0), r1 = Math.min(a.r1, b.r1);
+  if (b.c0 > a.c0) out.push({ r0, r1, c0: a.c0, c1: b.c0 - 1 }); // left
+  if (b.c1 < a.c1) out.push({ r0, r1, c0: b.c1 + 1, c1: a.c1 }); // right
+  return out;
+}
+
+/**
+ * A selection made of `rects`. The active cell stays where it was if it's
+ * still selected; otherwise it moves to the top-left of the last range.
+ * Null if nothing is left.
+ */
+export function selFromRects(rects: Rect[], ar: number, ac: number): Sel | null {
+  if (!rects.length) return null;
+  let i = rects.findIndex((q) => ar >= q.r0 && ar <= q.r1 && ac >= q.c0 && ac <= q.c1);
+  if (i < 0) { i = rects.length - 1; ar = rects[i].r0; ac = rects[i].c0; }
+  const m = rects[i];
+  if ((ar !== m.r0 && ar !== m.r1) || (ac !== m.c0 && ac !== m.c1)) { ar = m.r0; ac = m.c0; }
+  // The active cell is a corner of its range: the range runs to the opposite corner.
+  const sel: Sel = { ar, ac, fr: ar === m.r0 ? m.r1 : m.r0, fc: ac === m.c0 ? m.c1 : m.c0 };
+  const extra = rects.filter((_, k) => k !== i);
+  if (extra.length) sel.extra = extra;
+  return sel;
+}
+
 export function selRect(s: Sel): Rect {
   return {
     r0: Math.min(s.ar, s.fr), r1: Math.max(s.ar, s.fr),

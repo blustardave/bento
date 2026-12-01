@@ -1,6 +1,6 @@
 import { cmdKey, isAltGr, isMac } from "./platform";
 import { fromTSV, toTSV } from "./csv";
-import { CellSet, DEFAULT_WIDTH, Doc, Rect, Sel, allRects, selRect } from "./doc";
+import { CellSet, DEFAULT_WIDTH, Doc, Rect, Sel, allRects, selFromRects, selRect, subtractRect } from "./doc";
 import { Engine, offsetFormula } from "./formula";
 import { shortenNumber, tokenize, type Tok } from "./fcore";
 import { fillValues } from "./fill";
@@ -48,6 +48,7 @@ export interface GridHooks {
 
 type Drag =
   | { kind: "cells" }
+  | { kind: "deselect" }
   | { kind: "cols" }
   | { kind: "rows" }
   | { kind: "resize"; col: number; startX: number; startW: number; before: Map<number, number> }
@@ -235,6 +236,12 @@ export class Grid {
   /** Freeze drag: how many rows/columns would be frozen. */
   private freezePreview: number | null = null;
   private hoverFreeze: "freezeRows" | "freezeCols" | null = null;
+  /**
+   * The last ⌘-click (Ctrl-click) that took cells out of the selection: what
+   * was selected before, where the click started, and the selection it gave.
+   * ⌘-drag and ⌘⇧-click extend it from the same start.
+   */
+  private removal: { base: Rect[]; ar: number; ac: number; r: number; c: number; zone: "cell" | "col" | "row"; result: Sel } | null = null;
   private editorWraps = false;
   /** When set, cells whose text matches are highlighted (find). */
   matcher: ((shown: string, raw: string) => boolean) | null = null;
@@ -2740,6 +2747,8 @@ export class Grid {
       case "Escape":
         this.matcher = null;
         if (lastCopy?.mark || lastCopy?.cut) { lastCopy.mark = undefined; lastCopy.cut = undefined; this.invalidate(); } // Esc drops the copied outline (and cancels a cut)
+        // …and deselects: only the active cell stays selected.
+        if (s.extra?.length || s.fr !== s.ar || s.fc !== s.ac) this.select({ ar: s.ar, ac: s.ac, fr: s.ar, fc: s.ac }, false);
         this.invalidate();
         handled = false;
         break;
@@ -2904,7 +2913,16 @@ export class Grid {
       if (!e.shiftKey && !e.ctrlKey && !e.metaKey && this.startReorder(zone, x, y)) { sc.setPointerCapture(e.pointerId); return; }
       const hit = !e.shiftKey && !e.ctrlKey && !e.metaKey ? this.widgetHit(x, y) : null;
       // On a Mac, Control-click is a right-click, so only ⌘ adds a range.
-      this.pointSelect(zone, x, y, e.shiftKey, (isMac ? e.metaKey : e.ctrlKey || e.metaKey) && !e.shiftKey);
+      const cmd = isMac ? e.metaKey : e.ctrlKey || e.metaKey;
+      // ⌘-clicking selected cells takes them out of the selection.
+      if (cmd && zone !== "corner" && this.startRemoval(zone, x, y, e.shiftKey)) {
+        this.drag = { kind: "deselect" };
+        sc.setPointerCapture(e.pointerId);
+        this.pointer = { x, y };
+        this.startAutoScroll();
+        return;
+      }
+      this.pointSelect(zone, x, y, e.shiftKey, cmd && !e.shiftKey);
       if (hit?.kind === "check") { this.toggleChecks([{ r: hit.r, c: hit.c }]); return; }
       if (hit?.kind === "list") { this.openDropdown(); return; }
       this.drag = zone === "col" ? { kind: "cols" } : zone === "row" ? { kind: "rows" } : zone === "cell" ? { kind: "cells" } : null;
@@ -3101,6 +3119,44 @@ export class Grid {
   }
 
   /**
+   * ⌘-click (Ctrl-click) on something already selected: take it out of the
+   * selection. With ⇧, extend the last such removal to here instead. False
+   * if this click isn't a removal (it adds a range as usual).
+   */
+  private startRemoval(zone: "cell" | "col" | "row", x: number, y: number, extend: boolean): boolean {
+    const d = this.doc!;
+    const r = this.rowAt(y), c = this.colAt(x);
+    if (extend && this.removal && this.removal.result === d.sel && this.removal.zone === zone) {
+      this.removeTo(r, c);
+      return true;
+    }
+    const rects = allRects(d.sel);
+    const R = this.fullRow(), C = this.fullCol();
+    const inside = rects.some((q) => zone === "col" ? q.r0 === 0 && q.r1 >= R && c >= q.c0 && c <= q.c1
+      : zone === "row" ? q.c0 === 0 && q.c1 >= C && r >= q.r0 && r <= q.r1
+      : r >= q.r0 && r <= q.r1 && c >= q.c0 && c <= q.c1);
+    if (!inside) return false;
+    this.removal = { base: rects, ar: d.sel.ar, ac: d.sel.ac, r, c, zone, result: d.sel };
+    this.removeTo(r, c);
+    return true;
+  }
+
+  /** Take the range from the removal's start to (r, c) out of what was selected before it. */
+  private removeTo(r: number, c: number) {
+    const m = this.removal;
+    if (!m) return;
+    const R = this.fullRow(), C = this.fullCol();
+    const rect: Rect = {
+      r0: m.zone === "col" ? 0 : Math.min(m.r, r), r1: m.zone === "col" ? R : Math.max(m.r, r),
+      c0: m.zone === "row" ? 0 : Math.min(m.c, c), c1: m.zone === "row" ? C : Math.max(m.c, c),
+    };
+    const left = m.base.flatMap((q) => subtractRect(q, rect));
+    // Nothing left: just the clicked cell stays selected.
+    this.select(selFromRects(left, m.ar, m.ac) ?? { ar: r, ac: c, fr: r, fc: c }, false);
+    m.result = this.doc!.sel;
+  }
+
+  /**
    * Click selection. Shift extends the current range to the clicked cell;
    * Ctrl keeps what's selected and starts another range.
    */
@@ -3125,6 +3181,7 @@ export class Grid {
     const s = d.sel;
     const c = this.colAt(clamp(x, this.rowHeaderWidth(), this.w - 1));
     const r = this.rowAt(clamp(y, this.hh, this.h - 1));
+    if (drag.kind === "deselect") { this.removeTo(r, c); return; }
     if (drag.kind === "cells") { if (r !== s.fr || c !== s.fc) this.select({ ...s, fr: r, fc: c }, false); }
     else if (drag.kind === "cols") { if (c !== s.fc) this.select({ ...s, fc: c }, false); }
     else if (drag.kind === "rows") { if (r !== s.fr) this.select({ ...s, fr: r }, false); }

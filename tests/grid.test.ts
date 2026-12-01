@@ -111,6 +111,47 @@ const col = (d: DocT, c: number) => d.rows.map((r) => r[c] ?? "");
   knownBug("C4", col(d, 0), ["", "x", "x", "y"], "moving a block onto an overlapping spot keeps every value");
   knownBug("C4", [1, 2, 3].map((r) => !!d.style(r, 0).b), [true, true, true], "moving a block onto an overlapping spot keeps bold");
 
+  /* ---- Deselecting ---- */
+  {
+    const { subtractRect, selFromRects, allRects } = require("../src/doc") as typeof import("../src/doc");
+    const R = (r0: number, c0: number, r1: number, c1: number) => ({ r0, c0, r1, c1 });
+    eq(subtractRect(R(0, 0, 4, 4), R(2, 2, 2, 2)), [R(0, 0, 1, 4), R(3, 0, 4, 4), R(2, 0, 2, 1), R(2, 3, 2, 4)], "taking a cell out of the middle leaves four ranges");
+    eq(subtractRect(R(0, 0, 4, 4), R(0, 0, 4, 4)), [], "taking everything out leaves nothing");
+    eq(subtractRect(R(0, 0, 4, 4), R(6, 6, 7, 7)), [R(0, 0, 4, 4)], "taking out cells outside leaves the range");
+    eq(subtractRect(R(0, 0, 4, 4), R(0, 0, 4, 1)), [R(0, 2, 4, 4)], "taking out the first two columns");
+    eq(selFromRects([R(0, 0, 1, 4), R(3, 0, 4, 4)], 0, 0), { ar: 0, ac: 0, fr: 1, fc: 4, extra: [R(3, 0, 4, 4)] }, "the active cell stays where it was");
+    eq(selFromRects([R(3, 0, 4, 4)], 0, 0), { ar: 3, ac: 0, fr: 4, fc: 4 }, "the active cell moves when it was taken out");
+    eq(selFromRects([], 0, 0), null, "nothing left");
+
+    type G = { onSinkKey(e: KeyboardEvent): void; startRemoval(z: string, x: number, y: number, ext: boolean): boolean; colLeft(c: number): number; rowTop(r: number): number };
+    const gg = grid as unknown as G;
+    const at = (r: number, c: number) => [gg.colLeft(c) + 2, gg.rowTop(r) + 2] as const;
+    const press = (key: string) => gg.onSinkKey(new KeyboardEvent("keydown", { key }));
+    d = mk(Array.from({ length: 10 }, () => Array.from({ length: 10 }, () => "x")));
+
+    grid.select({ ar: 1, ac: 1, fr: 5, fc: 5, extra: [R(8, 8, 9, 9)] }, false);
+    press("Escape");
+    eq(d.sel, { ar: 1, ac: 1, fr: 1, fc: 1 }, "Escape leaves only the active cell selected");
+
+    grid.select({ ar: 1, ac: 1, fr: 5, fc: 5 }, false);
+    const [x1, y1] = at(3, 3);
+    eq(gg.startRemoval("cell", x1, y1, false), true, "⌘-click inside the selection is a removal");
+    eq(allRects(d.sel).some((q) => 3 >= q.r0 && 3 <= q.r1 && 3 >= q.c0 && 3 <= q.c1), false, "the clicked cell is no longer selected");
+    eq(allRects(d.sel).reduce((n, q) => n + (q.r1 - q.r0 + 1) * (q.c1 - q.c0 + 1), 0), 24, "the other 24 cells still are");
+    eq([d.sel.ar, d.sel.ac], [1, 1], "the active cell didn't move");
+
+    const [x2, y2] = at(4, 5);
+    gg.startRemoval("cell", x2, y2, true);
+    eq(allRects(d.sel).reduce((n, q) => n + (q.r1 - q.r0 + 1) * (q.c1 - q.c0 + 1), 0), 19, "⌘⇧-click extends the removal to C3:E4 (6 cells out)");
+
+    const [x3, y3] = at(8, 8);
+    eq(gg.startRemoval("cell", x3, y3, false), false, "⌘-click outside the selection isn't a removal (it adds a range)");
+
+    grid.select({ ar: 2, ac: 2, fr: 2, fc: 2 }, false);
+    gg.startRemoval("cell", ...at(2, 2), false);
+    eq(d.sel, { ar: 2, ac: 2, fr: 2, fc: 2 }, "taking out the only selected cell leaves it selected (there's always a cell)");
+  }
+
   done("GRID");
   process.exit(process.exitCode ?? 0); // Grid leaves timers running
 })();
