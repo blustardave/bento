@@ -1,11 +1,7 @@
 /* Sorting a range, and sorting dates. */
 import { Doc } from "../src/doc";
+import { eq, done } from "./assert";
 
-let fails = 0;
-function eq(a: unknown, b: unknown, msg: string) {
-  const ja = JSON.stringify(a), jb = JSON.stringify(b);
-  if (ja !== jb) { fails++; console.log(`FAIL ${msg}\n  got ${ja}\n  exp ${jb}`); }
-}
 const col = (d: Doc, c: number) => d.rows.map((r) => r[c] ?? "");
 
 {
@@ -33,5 +29,4 @@ const col = (d: Doc, c: number) => d.rows.map((r) => r[c] ?? "");
   eq(d.sortRange(0, 1, 0, 1, 0, true), false, "refuses to sort through merged cells");
 }
 
-console.log(fails ? `${fails} UX FAILURE(S)` : "UX PASS");
-if (fails) process.exit(1);
+done("UX");

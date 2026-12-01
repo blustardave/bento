@@ -3,9 +3,8 @@ import { Book, Doc } from "../src/doc";
 import { decodeBento } from "../src/bento";
 import { resolveColor } from "../src/format";
 import { chartSvg } from "../src/chart";
+import { ok, done } from "./assert";
 
-let fails = 0;
-function ok(cond: boolean, msg: string) { if (!cond) { fails++; console.log("FAIL", msg); } }
 
 const evil = '"><img src=x onerror="alert(1)">';
 
@@ -64,6 +63,5 @@ async function gz(obj: unknown): Promise<Uint8Array> {
   const svg = chartSvg("column", null, evil as unknown as number, evil as unknown as number, evil);
   ok(!svg.includes("<img") && !svg.includes("onerror=\""), "chart SVG never carries raw input");
 
-  console.log(fails ? `${fails} SECURITY FAILURE(S)` : "SECURITY PASS");
-  if (fails) process.exit(1);
+  done("SECURITY");
 })();

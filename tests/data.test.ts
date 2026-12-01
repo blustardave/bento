@@ -6,12 +6,8 @@ import { applyNumFmt } from "../src/format";
 import { parseNum, maxOf } from "../src/util";
 import { defineName } from "../src/formulatools";
 import { FindPanel } from "../src/find";
+import { eq, done } from "./assert";
 
-let fails = 0;
-function eq(a: unknown, b: unknown, msg: string) {
-  const ja = JSON.stringify(a), jb = JSON.stringify(b);
-  if (ja !== jb) { fails++; console.log(`FAIL ${msg}\n  got ${ja}\n  exp ${jb}`); }
-}
 const sheets = () => {
   const book = new Book("b", null);
   const s1 = new Doc("b", null, book); book.sheets.push(s1); s1.sheetName = "S1";
@@ -182,5 +178,4 @@ const sheets = () => {
   eq(d.raw(4, 0), "=SUM(A1:A3)", "with “In formulas”, the formula itself is edited");
 }
 
-console.log(fails ? `${fails} DATA FAILURE(S)` : "DATA PASS");
-if (fails) process.exit(1);
+done("DATA");

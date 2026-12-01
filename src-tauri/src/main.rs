@@ -2,9 +2,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod access;
+mod files;
 
 use access::Access;
-use std::io::Write;
+use files::{file_args, percent_decode};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::ipc::{InvokeBody, Request, Response};
@@ -46,30 +47,7 @@ fn write_file(state: tauri::State<'_, AccessState>, request: Request<'_>) -> Res
     let InvokeBody::Raw(bytes) = request.body() else {
         return Err("Expected file contents".into());
     };
-    let tmp = format!("{}.bento-tmp", path);
-    let result = (|| -> std::io::Result<()> {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
-        // Keep the original file's permissions (e.g. read-only for others).
-        if let Ok(meta) = std::fs::metadata(&path) {
-            let _ = std::fs::set_permissions(&tmp, meta.permissions());
-        }
-        std::fs::rename(&tmp, &path)?;
-        // Make the rename itself durable on systems that need it.
-        #[cfg(unix)]
-        if let Some(dir) = Path::new(&path).parent() {
-            if let Ok(d) = std::fs::File::open(dir) {
-                let _ = d.sync_all();
-            }
-        }
-        Ok(())
-    })();
-    result.map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("Couldn't save {}: {}", path, e)
-    })
+    files::atomic_write(Path::new(&path), bytes).map_err(|e| format!("Couldn't save {}: {}", path, e))
 }
 
 /// Bento's private folder for crash-recovery copies (created if missing).
@@ -379,37 +357,6 @@ fn mac_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         &PredefinedMenuItem::fullscreen(app, None)?,
     ])?;
     Menu::with_items(app, &[&bento, &edit, &window])
-}
-
-/// The files in an argument list (skipping the program and any flags).
-/// Relative paths are taken relative to `cwd` (the launching process's
-/// folder when a second copy hands its arguments over).
-fn file_args(argv: Vec<String>, cwd: Option<&str>) -> Vec<String> {
-    argv.into_iter()
-        .skip(1)
-        .filter(|a| !a.starts_with('-'))
-        .map(|a| match cwd {
-            Some(dir) if Path::new(&a).is_relative() => Path::new(dir).join(&a).to_string_lossy().into_owned(),
-            _ => a,
-        })
-        .collect()
-}
-
-fn percent_decode(s: &str) -> Result<String, String> {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).map_err(|e| e.to_string())?;
-            out.push(u8::from_str_radix(hex, 16).map_err(|e| e.to_string())?);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).map_err(|e| e.to_string())
 }
 
 fn main() {

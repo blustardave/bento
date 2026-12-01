@@ -1,0 +1,130 @@
+# CLAUDE.md
+
+Bento is a desktop spreadsheet / CSV editor for Windows and macOS: **Tauri 2** (Rust shell) around a **plain TypeScript** front end (no framework, no UI library) with a **canvas-drawn grid**. The README is the user-facing feature list; this file is for working on the code.
+
+## Commands
+
+```bash
+npm install
+npm run dev            # front end only, in a browser at http://localhost:1420 (falls back to file inputs/downloads)
+npm run tauri dev      # the real desktop app (needs Rust; runs `npm run dev` itself)
+npm test               # every tests/*.test.ts (bundled by esbuild, run with Node)
+npm test -- formula    # only test files whose name contains "formula"
+npm run build          # tsc --noEmit + vite build → dist/
+cargo test   --manifest-path src-tauri/Cargo.toml                        # Rust tests (file-access rules, atomic save)
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings   # CI runs this; warnings fail
+```
+
+Before calling a change done, run `npm test`, `npx tsc --noEmit` and (if Rust changed) clippy + cargo test — this is exactly what `.github/workflows/check.yml` does on Windows and macOS for every PR. Vite's dev server is fixed to port 1420 (`strictPort`), which `tauri.conf.json` expects.
+
+## Release / CI
+
+- `check.yml`: every PR to `main` → npm test, npm run build, clippy, cargo test on Windows + macOS.
+- `build.yml`: every push to `main` → version is set to `0.1.<run_number>` (the `0.1.0` in the config files is a placeholder), Windows NSIS + universal macOS dmg are built, release stays a draft until both succeed, then goes live. The auto-updater (`src/updater.ts`, `tauri-plugin-updater`) reads `latest.json` from the latest GitHub release and needs the `TAURI_SIGNING_PRIVATE_KEY` secret.
+- Mac builds are ad-hoc signed (`signingIdentity: "-"`), not notarised.
+- Work lands on `main` through PRs (merge commits titled `Merge pull request #N: …`). Commit messages are plain-English sentences describing the behaviour change.
+
+## Layout
+
+```
+src-tauri/src/main.rs    Tauri commands, window/launch handling, Mac menu, single-instance, updater restart
+src-tauri/src/access.rs  Which paths the page may read/write (has Rust unit tests)
+src-tauri/src/files.rs   atomic_write (the save path), percent_decode, file_args (has Rust unit tests)
+src-tauri/tauri.conf.json, tauri.macos.conf.json, capabilities/default.json
+index.html               Static shell: title bar, toolbar slot, cell bar, grid canvas, status bar
+public/theme.js          Sets data-theme before paint (separate file so CSP can forbid inline script)
+src/main.ts              Entry: fonts, CSS, `new App()`, reveals the window after first paint; `window.bento` = App for devtools
+src/app.ts               App controller: files, tabs, sheets, toolbar, menus, dialogs, preferences, keyboard shortcuts
+src/grid.ts              Canvas grid: drawing, geometry, selection, editing, clipboard, fill handle, drag-move, freeze, reorder
+src/doc.ts               Data model (Doc = one sheet, Book = one file) + all undoable edits
+src/fcore.ts             Formula values, tokenizer, parser, coercions, rewriteRefs
+src/formula.ts           Formula Engine (evaluation, caching, spills, deep-chain settling) + reference rewriting helpers
+src/functions.ts         Bento's own function library (FUNCS registry, def/alias helpers)
+src/library.ts           More functions + Formula.js/jStat adapters; exports final FUNCS / FUNCTION_NAMES
+src/fassist.ts           Formula autocomplete / argument hints / F4 absolute-ref cycling
+src/formulatools.ts      Evaluate Formula dialog, named ranges manager
+src/csv.ts, encoding.ts  CSV parse/serialize, delimiter/line-ending/header sniffing; encoding detect/encode
+src/bento.ts             .bento file format (gzip JSON, v1 single sheet / v2 multi-sheet)
+src/sanitize.ts          Validates everything read from a .bento before it can reach the page
+src/autosave.ts          AutoSave for .bento files + crash-recovery copies for everything else
+src/native.ts            All Tauri IPC calls, with browser fallbacks (`isTauri`)
+src/format.ts            Style model, number/date formats, palette colours per theme
+src/formatbar.ts, toolbar.ts, icons.ts, ui.ts   Toolbar, Material Symbols icons, menus/modals/toasts/popovers
+src/objects.ts, chart.ts Floating charts/images/shapes (DOM over the canvas); SVG chart rendering
+src/fill.ts, filter.ts, find.ts   Fill-handle series, column filter popover, find & replace
+src/platform.ts, wheelzoom.ts, accent.ts, updater.ts, util.ts
+src/styles.css           All styling; themes via [data-theme="light|dusk|dark"] CSS variables
+tests/*.test.ts          Standalone test scripts (see Tests)
+```
+
+## Architecture notes
+
+### Data model (`doc.ts`)
+- **`Book`** = one open file (name, path, `source`, `sheets[]`, `current`, defined `names`). **`Doc`** = one sheet; `doc.name/path/source` are proxies to its book.
+- `App.docs` holds **one Doc per title-bar tab** — the *currently shown sheet* of each book. Switching sheet tabs replaces that entry (`showSheet`). Don't assume `docs` lists every sheet.
+- Cells are `rows: string[][]` of **raw text**; a formula is text starting with `=` (checked everywhere as `charCodeAt(0) === 61`). Values are computed by the engine on demand.
+- **Row identity matters.** Per-row formatting (`rowStyles`), measured/manual heights and hidden rows live in `WeakMap`s/`Set`s keyed by the row *array object*, so they travel with the row through sort/insert/delete. Never replace a row array with a copy (e.g. `rows[r] = [...rows[r]]`) or it silently loses its formatting; mutate in place or move the array.
+- Styles are interned: `doc.styles[id]`, id 0 = no style. Use `doc.intern(style)` / `doc.format(cells, patch)`.
+- `gridRows/gridCols` is the sheet's size (default 1000×26) independent of data; `keepRows/keepCols` decide what empty trailing rows/cols are still written on save.
+- **Two coordinate systems.** `Sel` and the grid use *display* rows (after filters/hidden rows); the data uses *data* rows. Convert with `doc.dataRow(d)` / `doc.displayRow(r)`. `doc.view` (Int32Array, display→data) is `null` when nothing is filtered or hidden; rebuild with `refreshView()`. Columns are not remapped (hidden columns are width 0).
+- **Undo:** every user-visible change must go through `Doc.push(op)` (via `setCells`, `format`, `insertRows`, `commitObjects`, `commitWidths`, `changeNames`, etc.). `push` automatically snapshots merges, grid size, floating objects and (if changed) defined names before/after. Ops are capped at 300. A few things are deliberately *not* undoable and use `markDirty()` instead (filters, freeze panes, CSV save settings).
+- Things changed live during a drag (column widths, objects, moves) are applied directly and then recorded with a "before" snapshot (`commitWidths(before)`, `commitObjects(before)`, `moveBlock`). Follow that pattern.
+- Structural edits (insert/delete/move rows/cols, rename sheet/name) must also rewrite formulas on **this and other sheets**, defined names, merges, chart ranges and object anchors — see `shiftFormulas`, `forOtherFormulas`, `book.rewriteNames`, `shiftObjects`.
+- `doc.version` bumps on every change; `book.token` (sheet versions + structureDirty) is what AutoSave watches. `dirty` = top of undo stack ≠ saved op, or `dirtyOverride`.
+
+### Formula engine (`fcore.ts` → `formula.ts` → `functions.ts`/`library.ts`)
+- One `Engine` per sheet, talking to its Doc through the `Host` interface; other sheets are reached via `host.sheet(name)`.
+- No dependency graph: **any change invalidates every sheet's result cache** (`Doc.changed()` → `engine.invalidate()` for all sheets in the book); results are recomputed lazily as cells are drawn. ASTs are cached by formula text.
+- Deep reference chains are handled without stack overflow: recursion stops at `DEPTH_LIMIT` (120) by throwing `TooDeep`, and `settled()` works the chain bottom-up. Don't catch-and-swallow `TooDeep` in new code.
+- Dynamic arrays spill into empty neighbours; `candidates` is the set of formula cells that *might* return an array (`mayArray`). Spill blocked → `#SPILL!`. Call `engine.noteCell` / `structureChanged` when cells change outside `Doc.put` (Doc already does this).
+- Text starting with `=` that can't be a formula (`=== Totals ===`) is treated as plain text and is written back verbatim on CSV save (`unparseable` / `isNotAFormula`).
+- Dates are Excel serials (1899-12-30 epoch). Whether a formula result *displays* as a date is inferred (`dateKind`), and via function `date:` flags.
+- **Adding a function:** `def("NAME", { min, max, args, desc, cat, fn | lazy, lift?, spills?, date?, volatile? })` in `functions.ts` (core) or `library.ts` (extras / Formula.js adapters). `fn` gets evaluated args (`Any`: values, `RefV` ranges, `ArrV` arrays, `LamV`, `OMIT`); `lazy` gets AST nodes (IF, LET, LAMBDA…). `lift` makes listed args apply element-wise over ranges. Return `ERR.*` (an `FErr`) for errors; use helpers `N/S/B/optN/numbers/num`. `desc`/`args` show up in autocomplete and the Σ browser. Add tests in `tests/formula.test.ts` or `correctness.test.ts`.
+- Reference rewriting goes through `rewriteRefs` (token-based): `shiftFormula` (insert/delete), `remapFormula` (move), `offsetFormula` (copy/paste/fill/sort), `renameSheetInFormula`, `renameNameInFormula`.
+
+### Grid (`grid.ts`)
+- One `<canvas>` draws only the visible cells; a transparent `#scroller` with a sized `#spacer` supplies native scrolling (height capped at 15M px, scaled beyond that). Four render passes handle frozen rows/cols.
+- Keyboard goes to a hidden `#keysink` textarea; cell editing uses the overlaid `#editor` textarea (formulas get a coloured highlight layer and live result preview).
+- The grid talks back to `App` only through `GridHooks` (`onChange`, `onSelection`, `onContextMenu`, …). After a mutation, call `hooks.onChange()`; after selection changes, `select()` / `hooks.onSelection()`.
+- Redraws are coalesced with `invalidate()` (one rAF). Theme colours are read from CSS variables in `readColors()` — re-call it after a theme/accent change.
+- Clipboard: Bento keeps its own last copy (`lastCopy`) so formulas (relative refs), styles, widths survive internal paste; it's matched by an id in a private clipboard type (`application/x-bento-clip`), falling back to comparing text with line endings normalised.
+
+### Rust side / security model — keep it intact
+- The page treats every opened file as **untrusted**. The Rust commands never accept arbitrary paths: `read_file`/`write_file` only work for paths in `Access` (`access.rs`) — granted by the Open/Save dialogs (`pick_open`/`pick_save`), drag-drop, OS launch/"Open with", single-instance hand-off, or the persisted recent list — plus files *directly* inside the app's `recovery/` folder. `remove_file` only works in the recovery folder.
+- Any new file-touching command must go through `check()` / `Access`. Any new IPC permission must be added to `capabilities/default.json`. Add a Rust test in `access.rs` for new rules.
+- `write_file` takes raw bytes as the IPC body with the path percent-encoded in an `x-path` header, writes `<path>.bento-tmp`, fsyncs, renames (atomic save). Text decoding/encoding happens in the page.
+- `sanitize.ts` validates every field from a `.bento` (colours must be palette tokens or hex, images must be base64 `data:image/...`, ids/enums whitelisted, numbers clamped). When adding a stored field, add it to `SheetData` in `bento.ts`, clean it in `sheetFromData`/`sanitize.ts`, and add a case to `tests/security.test.ts`. `resolveColor` refuses non-hex strings because they end up in the page.
+- Strict CSP in `tauri.conf.json` (no inline scripts, `connect-src` only IPC). Don't add inline `<script>` or remote resources; fonts are bundled via `@fontsource`.
+- Bumping the `.bento` format: increment `BENTO_VERSION`, keep reading older versions; files newer than the app are refused with a message.
+
+### Platform specifics
+- Windows: frameless window (`decorations: false`) with custom min/max/close buttons in `index.html`. macOS (`tauri.macos.conf.json`): native traffic lights with an overlay title bar, a native menu (`mac_menu`) so copy/paste/select-all work in text fields, Cmd+Shift+V sends a native `paste:` action.
+- Mac launch trick: the window is shown during setup with alpha 0 and made opaque by `reveal_window` once the page has painted (long explanation above `set_window_alpha` in main.rs). Elsewhere the window starts hidden and `reveal_window` shows it; a 4 s fallback reveals it anyway.
+- Quitting (menu, Dock, Cmd+Q) goes through the window close → `confirmQuit()` so unsaved changes are asked about. Mac restarts after update via `open` on the app bundle.
+- Shortcuts are written Windows-style in source ("Ctrl+Shift+S"); `platform.keys()` rewrites them for Mac display, `cmdKey(e)` is ⌘ on Mac / Ctrl elsewhere, and `isAltGr(e)` must be respected so AltGr typing never triggers shortcuts.
+
+### Files and saving
+- CSV: encoding (UTF-8, UTF-8 BOM, UTF-16 LE/BE, Windows-1252), delimiter, line ending and trailing newline are detected on open and preserved on Ctrl+S. CSV parsing is chunked (`CsvParser.step`) to keep the UI responsive on million-row files. A header row is guessed (`looksLikeHeader`) and frozen.
+- Ctrl+S on a CSV saves the CSV in place, warning (once per kind of loss) if formatting/merges/names/formulas would be lost, with an option to save a `.bento` copy instead. AutoSave never overwrites a CSV.
+- AutoSave: `.bento` files on disk save ~2 s after changes stop (≤30 s during bursts; huge books only every 30 s). Anything else dirty gets a recovery copy (`<book.id>.bento` + `.json` meta) in the recovery folder; leftovers at launch are offered back.
+
+## Tests
+
+Tests are plain scripts, not Jest/Vitest: `scripts/test.mjs` bundles each `tests/*.test.ts` with esbuild and runs it under Node (4 GB heap, larger stack). Every file imports its helpers from `tests/assert.ts`:
+- `eq(got, want, msg)` is a deep equality that handles Map, Set, NaN and typed arrays, and treats a key holding `undefined` as missing. `ok(cond, msg)` is a truthy check.
+- `knownBug("C2", got, want, msg)` records a bug listed in AUDIT.md: it prints `KNOWN …` and doesn't fail the run. Once the bug is fixed the check passes, which *fails* the run, so the fixing change must turn it into `eq(…)`. Rust uses `#[ignore = "known bug D7"]` the same way (`cargo test -- --ignored` runs them).
+- `done("NAME")` prints `NAME PASS` (with the number of known bugs) or the failure count and sets the exit code. Call it once, after any async checks.
+
+Files that need a DOM `import "./dom"` first (jsdom). A test with a `// @fake-native` line gets `tests/fakes/native.ts` (files in a Map) in place of `src/native.ts`. Tests mostly drive the model directly (`new Doc(...)`, `new Book(...)`, `doc.load(rows)`, `doc.display(r, c)`); `grid.test.ts` builds the real `Grid` against a stub canvas.
+
+Groups: `core` (CSV, encoding, engine basics, fill, 1M-row parse/sort/serialize), `roundtrip` (open a CSV and save it back, byte for byte; mirrors `App.load`/`saveCsvInPlace`, so keep it in step), `bento` (every `.bento` field, v1 files, refusals), `autosave` (AutoSaver and recovery copies), `grid` (copy/cut/paste/fill/move/clear), `undo` (hand-written undo cases), `undofuzz` (random edits from fixed seeds, all undone and redone; `FUZZ_SEED=12 npm test -- undofuzz` prints one seed's edits and what differs), `formula`, `engine` (deep chains, edit cost), `correctness` (Excel-parity fixes), `data` (data-loss regressions), `ux` (sorting), `input` (keyboard/wheel/clipboard helpers), `security` (crafted .bento files). Put a regression test in the matching file when fixing a bug.
+
+## Conventions
+
+- TypeScript `strict`, `noUnusedLocals`, `noUnusedParameters`; target ES2021. No linter/formatter config — match the surrounding style: 2-space indent, double quotes, semicolons, long lines are fine, compact one-line helpers are common.
+- Comments explain *why* in plain English, often with the bug/user scenario that motivated them ("used to…", "as in Sheets/Excel"). Keep that style and keep existing explanatory comments when editing.
+- User-facing text uses British English (colour, minimise, AutoSave) and plain, friendly wording; behaviour is modelled on Google Sheets / Excel and comments often say which.
+- Build DOM with `el(tag, attrs, ...children)` from `util.ts`; never put file-derived strings into `innerHTML` (the existing `innerHTML` uses are for static SVG or escaped formula highlighting).
+- Use `maxOf`/`minOf`/`pushAll` from `util.ts` instead of `Math.max(...big)` / `push(...big)` — selections and sheets can exceed spread-argument limits.
+- Preferences live in `localStorage` under `bento.*` keys (theme, accent, autosave, gridOpacity, enterMoves, …). Recent files live on the Rust side (`recent.json` in the app's local data dir).
+- Third-party: `@formulajs/formulajs` and `jstat` power specialist functions (adapted in `library.ts`); Material Symbols icons are Apache-2.0 (see `NOTICE`, `licenses/`).

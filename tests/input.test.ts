@@ -3,12 +3,8 @@ import "./dom";
 import { WheelZoom, SCROLL_TAIL_MS } from "../src/wheelzoom";
 import { isAltGr, cmdKey, isMac } from "../src/platform";
 import { sameClipText, rangesGrid } from "../src/grid";
+import { eq, done } from "./assert";
 
-let fails = 0;
-function eq(a: unknown, b: unknown, msg: string) {
-  const ja = JSON.stringify(a), jb = JSON.stringify(b);
-  if (ja !== jb) { fails++; console.log(`FAIL ${msg}\n  got ${ja}\n  exp ${jb}`); }
-}
 const ev = (o: Partial<{ ctrlKey: boolean; metaKey: boolean; deltaY: number; deltaMode: number }>) => ({ ctrlKey: false, metaKey: false, deltaY: 0, deltaMode: 0, ...o });
 
 /* The copy-zooms-the-app bug: scrolling, then pressing Ctrl to copy during the scroll's tail. */
@@ -61,5 +57,4 @@ eq(rangesGrid([cell(0, 0), cell(0, 2), cell(2, 0)]), null, "a missing corner doe
 eq(rangesGrid([{ r0: 0, c0: 0, r1: 2, c1: 2 }, cell(1, 1)]), null, "overlapping ranges don't");
 eq(rangesGrid([cell(1, 1), cell(1, 1), cell(1, 3)]), { rows: [1], cols: [1, 3] }, "the same range twice counts once");
 
-console.log(fails ? `${fails} INPUT FAILURE(S)` : "INPUT PASS");
-if (fails) process.exit(1);
+done("INPUT");
