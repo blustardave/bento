@@ -126,25 +126,6 @@ export function rangesGrid(rects: Rect[]): { rows: number[]; cols: number[] } | 
 const CLIP_TYPE = "application/x-bento-clip";
 let copyCount = 0;
 
-/**
- * Move a scroll position by `delta`, stretching past the edges (0 and max)
- * with growing resistance, like a Mac's elastic scrolling. Scrolling back
- * first takes up any stretch. Returns the new position and stretch.
- */
-export function stretch(pos: number, max: number, over: number, delta: number): [number, number] {
-  if (over && delta && Math.sign(delta) !== Math.sign(over)) {
-    const back = Math.sign(delta) * Math.min(Math.abs(delta), Math.abs(over));
-    over += back;
-    delta -= back;
-    if (Math.abs(over) < 0.5) over = 0;
-  }
-  let p = pos + delta;
-  const give = (d: number) => d * 0.45 * Math.max(0, 1 - Math.abs(over) / 180);
-  if (p < 0) { over = Math.max(-180, over + give(p)); p = 0; }
-  else if (p > max) { over = Math.min(180, over + give(p - max)); p = max; }
-  return [p, over];
-}
-
 /** Same clipboard text, whatever the line endings and trailing newline. */
 export function sameClipText(a: string, b: string): boolean {
   const norm = (t: string) => t.replace(/\r\n?/g, "\n").replace(/\n$/, "");
@@ -309,8 +290,6 @@ export class Grid {
       this.settingScroll = true;
       this.scroller.scrollLeft = doc.scrollX;
       this.scroller.scrollTop = this.toScrollTop(doc.scrollY);
-      this.base = { x: doc.scrollX, y: doc.scrollY };
-      this.over = { x: 0, y: 0 };
       requestAnimationFrame(() => (this.settingScroll = false));
     }
     this.invalidate();
@@ -649,62 +628,10 @@ export class Grid {
     this.scroller.scrollLeft = d.scrollX;
     this.scroller.scrollTop = this.toScrollTop(d.scrollY);
     d.scrollX = this.scroller.scrollLeft;
-    this.base = { x: d.scrollX, y: d.scrollY };
     requestAnimationFrame(() => (this.settingScroll = false));
-    this.applyOver();
-  }
-
-  /* ------------------------- trackpad scrolling (Mac) ------------------------- */
-  // A Mac locks scrolling in a scroll box to one direction at a time ("rails"),
-  // so you couldn't scroll diagonally. On a Mac Bento scrolls the sheet from
-  // the wheel deltas itself (both directions at once) and draws the elastic
-  // bounce at the edges itself, consistently for cells and headers.
-
-  /** Scroll position within the sheet; the drawn position adds `over`. */
-  private base = { x: 0, y: 0 };
-  /** How far past an edge the sheet is stretched (negative: past the start). */
-  private over = { x: 0, y: 0 };
-  private wheelAt = 0;
-  private springing = 0;
-
-  /** Handle a wheel/trackpad scroll over the sheet. False: leave it to the browser. */
-  wheelScroll(e: WheelEvent): boolean {
-    const d = this.doc;
-    if (!isMac || !d || e.defaultPrevented) return false;
-    if (this.editing && (e.target === this.editor) && this.editor.scrollHeight > this.editor.clientHeight) return false;
-    e.preventDefault();
-    const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? this.scroller.clientHeight : 1;
-    let dx = e.deltaX * k, dy = e.deltaY * k;
-    if (e.shiftKey && !dx) { dx = dy; dy = 0; } // Shift + mouse wheel goes sideways
-    this.wheelAt = performance.now();
-    const sc = this.scroller;
-    const [x, ox] = stretch(this.base.x, Math.max(0, sc.scrollWidth - sc.clientWidth), this.over.x, dx);
-    const [y, oy] = stretch(this.base.y, this.realMaxY(), this.over.y, dy);
-    this.over = { x: ox, y: oy };
-    if (x !== this.base.x || y !== this.base.y) this.setScroll(x, y);
-    else this.applyOver();
-    if ((ox || oy) && !this.springing) this.springing = requestAnimationFrame(this.spring);
-    return true;
-  }
-
-  /** Ease the stretch back to the edge: slowly while still scrolling, quickly once it stops. */
-  private spring = () => {
-    this.springing = 0;
-    const f = performance.now() - this.wheelAt < 60 ? 0.9 : 0.78;
-    const ease = (o: number) => (Math.abs(o * f) < 0.5 ? 0 : o * f);
-    this.over = { x: ease(this.over.x), y: ease(this.over.y) };
-    this.applyOver();
-    if (this.over.x || this.over.y) this.springing = requestAnimationFrame(this.spring);
-  };
-
-  /** Drawn scroll position = position in the sheet + any bounce. */
-  private applyOver() {
-    const d = this.doc;
-    if (!d) return;
-    d.scrollX = this.base.x + this.over.x;
-    d.scrollY = this.base.y + this.over.y;
     this.invalidate();
   }
+
 
   private resize() {
     this.dpr = window.devicePixelRatio || 1;
@@ -939,42 +866,42 @@ export class Grid {
     const am = this.mergeAt(d.sel.ar, d.sel.ac);
     const active: Rect = am ?? { r0: d.sel.ar, c0: d.sel.ac, r1: d.sel.ar, c1: d.sel.ac };
     const single = main.r0 === active.r0 && main.r1 === active.r1 && main.c0 === active.c0 && main.c1 === active.c1;
+    // A range that was just copied gets the dashed outline instead of a
+    // solid one (as in Sheets), on exactly the same line, never both.
+    const copied = this.copiedRects();
+    const solid = (r: Rect) => !copied.some((q) => q.r0 === r.r0 && q.c0 === r.c0 && q.r1 === r.r1 && q.c1 === r.c1);
     for (const [x0, y0, x1, y1] of regions) {
       ctx.save();
       ctx.beginPath();
       ctx.rect(x0, y0, x1 - x0, y1 - y0);
       ctx.clip();
       ctx.fillStyle = k.accent;
-      for (const e of d.sel.extra ?? []) outline(e, L);
-      if (!single && !dragging) outline(main, L);
-      if (!this.editing) outline(active, 2);
+      for (const e of d.sel.extra ?? []) if (solid(e)) outline(e, L);
+      if (!single && !dragging && solid(main)) outline(main, L);
+      if (!this.editing && solid(active)) outline(active, 2);
+      ctx.strokeStyle = k.accent;
+      ctx.lineWidth = this.S(2);
+      ctx.setLineDash([4, 3]);
+      for (const r of copied) {
+        const bx0 = this.colLeft(r.c0) - L, bx1 = this.colLeft(r.c1) + this.cw(r.c1);
+        const by0 = this.rowTop(r.r0) - L, by1 = this.rowTop(r.r1) + this.rowH(r.r1);
+        const T = this.S(2);
+        ctx.strokeRect(bx0 + T / 2, by0 + T / 2, bx1 - bx0 - T, by1 - by0 - T);
+      }
+      ctx.setLineDash([]);
       ctx.restore();
     }
     this.drawFillHandle(main);
-    this.drawCopyOutline();
   }
 
   /** Dashed outline round cells that have been cut (until pasted, Esc, or a change). */
-  /** The dashed outline around what was last copied or cut. */
-  private drawCopyOutline() {
+  /** What was last copied or cut on this sheet, while its dashed outline lasts. */
+  private copiedRects(): Rect[] {
     const d = this.doc, mark = lastCopy?.mark;
-    if (!d || !mark || mark.doc !== d) return;
+    if (!d || !mark || mark.doc !== d) return [];
     // Any change to the sheet ends it (the cells may have moved or changed).
-    if (mark.version !== d.version) { lastCopy!.mark = undefined; return; }
-    const ctx = this.ctx;
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(this.rowHeaderWidth(), this.hh, this.w, this.h);
-    ctx.clip();
-    ctx.strokeStyle = this.colors.accent;
-    ctx.lineWidth = 2;
-    ctx.setLineDash([4, 3]);
-    for (const r of mark.rects) {
-      const x0 = this.colLeft(r.c0), x1 = this.colLeft(r.c1) + this.cw(r.c1);
-      const y0 = this.rowTop(r.r0), y1 = this.rowTop(r.r1) + this.rowH(r.r1);
-      ctx.strokeRect(Math.round(x0) + 1, Math.round(y0) + 1, Math.round(x1 - x0) - 2, Math.round(y1 - y0) - 2);
-    }
-    ctx.restore();
+    if (mark.version !== d.version) { lastCopy!.mark = undefined; return []; }
+    return mark.rects;
   }
 
   private drawCells(r0: number, r1: number, c0: number, c1: number, sel: Rect, frozen: boolean) {
@@ -2862,11 +2789,15 @@ export class Grid {
     sc.addEventListener("scroll", () => {
       const d = this.doc;
       if (!d) return;
-      // The scroll box's own position, kept within the sheet (WebKit can
-      // report positions past the edges); any bounce is added by applyOver.
-      this.base.x = clamp(sc.scrollLeft, 0, Math.max(0, sc.scrollWidth - sc.clientWidth));
-      if (!this.settingScroll) this.base.y = this.fromScrollTop(clamp(sc.scrollTop, 0, Math.max(0, sc.scrollHeight - sc.clientHeight)));
-      this.applyOver();
+      d.scrollX = sc.scrollLeft;
+      if (!this.settingScroll) {
+        // A Mac's elastic bounce reports positions past the edges. Keep the
+        // stretch 1:1 on screen: on very long sheets the scroll box is a
+        // scaled-down stand-in, and scaling the stretch would fling the view.
+        const t = sc.scrollTop, inside = clamp(t, 0, Math.max(0, sc.scrollHeight - sc.clientHeight));
+        d.scrollY = this.fromScrollTop(inside) + (t - inside);
+      }
+      this.invalidate();
     });
 
     sc.addEventListener("pointerdown", (e) => {
