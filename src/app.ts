@@ -28,6 +28,7 @@ import { appVersion, initUpdater } from "./updater";
 import { MAX_COLS, basename, cellName, clamp, colIndex, colName, el, formatInt, formatStat, maxOf, nextFrame, parseNum } from "./util";
 import { cmdKey, isAltGr, isMac, keys, localiseTitles, osName } from "./platform";
 import { WheelZoom } from "./wheelzoom";
+import { ScrollAssist } from "./scrollassist";
 
 type Theme = "system" | "light" | "dusk" | "dark";
 const $ = (id: string) => document.getElementById(id)!;
@@ -77,7 +78,7 @@ export class App {
       onColumnMenu: (_c, x, y) => this.columnMenu(x, y),
       onNotice: (t) => toast(t),
       onConfirm: async (title, message, yes) => !!(await modal(title, message, [{ label: "Cancel", value: false }, { label: yes, value: true, primary: true }])),
-      onEditText: (t) => { if (document.activeElement !== this.cellInput) this.cellInput.value = t ?? this.activeRaw(); },
+      onEditText: (t) => { if (document.activeElement !== this.cellInput) { this.cellInput.value = t ?? this.activeRaw(); this.followCaret(); } },
       onRender: () => this.objects?.render(),
       onDropdown: (r, c, x, y) => this.dropdownMenu(r, c, x, y),
       onPasteImage: (f) => this.insertImageFile(f, "over"),
@@ -2388,8 +2389,37 @@ export class App {
         if (this.grid.editing && document.activeElement !== this.grid.editor && document.activeElement !== input) this.grid.commitEdit();
       });
     });
-    // Mirror in-cell typing into the bar.
-    this.grid.editor.addEventListener("input", () => { input.value = this.grid.editor.value; });
+    // Mirror in-cell typing into the bar, keeping the caret's part of a long
+    // formula in view there.
+    this.grid.editor.addEventListener("input", () => { if (document.activeElement !== input) input.value = this.grid.editor.value; this.followCaret(); });
+    for (const ev of ["keyup", "click"]) this.grid.editor.addEventListener(ev, () => this.followCaret());
+    // A long formula scrolls sideways under a trackpad swipe or the mouse wheel,
+    // whether or not the bar is being typed in.
+    input.addEventListener("wheel", (e) => {
+      if (e.ctrlKey || input.scrollWidth <= input.clientWidth) return;
+      const d = Math.abs(e.deltaX) >= Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (!d) return;
+      e.preventDefault();
+      input.scrollLeft += d * (e.deltaMode === 1 ? 16 : 1);
+    }, { passive: false });
+  }
+
+  /**
+   * While a cell is being typed in, keep the formula bar scrolled to the
+   * caret's part of a long entry (a text box that isn't focused stays scrolled
+   * to its start, so the end of a long formula would be out of sight).
+   */
+  private followCaret() {
+    // Next frame: the caret may not be placed yet when the text is set.
+    requestAnimationFrame(() => {
+      const input = this.cellInput;
+      if (document.activeElement === input) return;
+      const ed = this.grid.editor;
+      const room = input.scrollWidth - input.clientWidth;
+      if (!this.grid.editing || room <= 0) { input.scrollLeft = 0; return; }
+      const at = ed.selectionStart ?? ed.value.length;
+      input.scrollLeft = at >= ed.value.length ? room : Math.round(room * at / Math.max(1, ed.value.length));
+    });
   }
 
   private wheelZoom = new WheelZoom(isMac);
@@ -2490,6 +2520,8 @@ export class App {
     window.addEventListener("blur", () => closeMenus());
     // Ctrl + wheel (or a trackpad pinch) zooms the grid.
     $("grid-wrap").addEventListener("wheel", (e) => this.onZoomWheel(e), { passive: false });
+    // A Mac drops trackpad movement during a bounce and on diagonal swipes: catch up (see scrollassist.ts).
+    if (isMac) new ScrollAssist($("scroller"), $("grid-wrap"));
   }
 }
 

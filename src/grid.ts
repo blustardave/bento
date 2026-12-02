@@ -512,11 +512,16 @@ export class Grid {
     return lo;
   }
 
+  /**
+   * Width of the row-number column: room for the longest row number in the
+   * file, so it's the same on every sheet (switching tabs doesn't shift the grid).
+   */
   rowHeaderWidth(): number {
     const d = this.doc;
     if (!d) return 46;
-    const last = d.dataRow(d.displayRows() - 1) + 1;
-    return this.S(Math.round(Math.max(46, 20 + String(last).length * 7.6) * this.zoom));
+    let digits = 1;
+    for (const sh of d.book.sheets) digits = Math.max(digits, String(Math.max(sh.displayRows(), sh.rows.length)).length);
+    return this.S(Math.round(Math.max(46, 20 + digits * 7.6) * this.zoom));
   }
 
   private layout() {
@@ -2370,7 +2375,10 @@ export class Grid {
       d.setCells([{ r, c: e.c, v }], "Edit");
       this.hooks.onChange();
     }
-    if (dr || dc) this.select({ ar: e.r + dr, ac: e.c + dc, fr: e.r + dr, fc: e.c + dc });
+    if (dr || dc) {
+      const r = dr ? this.stepRow(e.r, dr) : e.r, c = dc ? this.stepCol(e.c, dc) : e.c;
+      this.select({ ar: r, ac: c, fr: r, fc: c });
+    }
     else this.hooks.onSelection();
   }
 
@@ -2725,15 +2733,36 @@ export class Grid {
       const m = this.mergeAt(s.ar, s.ac);
       const fromR = m ? (dr > 0 ? m.r1 : m.r0) : s.ar;
       const fromC = m ? (dc > 0 ? m.c1 : m.c0) : s.ac;
-      const r = dr ? fromR + dr : s.ar, c = dc ? this.stepCol(fromC, dc) : s.ac;
+      const r = dr ? this.stepRow(fromR, dr) : s.ar, c = dc ? this.stepCol(fromC, dc) : s.ac;
       this.select({ ar: r, ac: c, fr: r, fc: c });
     }
   }
 
-  /** Step over hidden columns. */
+  /**
+   * One row on. Stepping down out of the frozen rows goes to the first row
+   * showing under them, not the next row by number: that one may be scrolled
+   * out of sight, and showing it would jump the whole sheet back to the top.
+   */
+  private stepRow(r: number, dr: number): number {
+    if (dr === 1 && this.fb && r === this.fb - 1) {
+      let top = this.rowAtBody(this.sy);
+      // Partly hidden under the frozen rows: the next one is the first in full view.
+      if (this.yOf(top) - this.yOf(this.fb) < this.sy - 0.5) top++;
+      return Math.min(top, this.doc!.displayRows() - 1);
+    }
+    return r + dr;
+  }
+
+  /** Step over hidden columns (and, out of the frozen columns, to the first one showing). */
   private stepCol(c: number, dc: number): number {
     const d = this.doc!;
     if (!dc) return c;
+    if (dc === 1 && this.fc && c === this.fc - 1) {
+      let left = Math.max(this.fc, this.colAtContent(this.frozenW + this.sx));
+      if (this.xs[Math.min(left, this.ncols)] - this.frozenW < this.sx - 0.5) left++;
+      while (left < d.displayCols() - 1 && this.cw(left) === 0) left++;
+      return Math.min(left, d.displayCols() - 1);
+    }
     let n = c + dc;
     while (n >= 0 && n < d.displayCols() && this.cw(n) === 0) n += Math.sign(dc);
     return n < 0 || n >= d.displayCols() ? c : n;
@@ -2879,6 +2908,20 @@ export class Grid {
   private local(e: MouseEvent) {
     const r = this.wrap.getBoundingClientRect();
     return { x: e.clientX - r.left, y: e.clientY - r.top };
+  }
+
+  private onPasteEvent(e: ClipboardEvent) {
+    e.preventDefault();
+    const mode = this.pastePlainNext ? "plain" : "normal";
+    this.pastePlainNext = false;
+    clearTimeout(this.pastePlainTimer);
+    // Text wins over a picture: spreadsheets (Numbers, Excel) put a picture
+    // of the copied cells on the clipboard alongside the data, and the data
+    // is what's wanted. A picture is pasted only when there's no text.
+    const t = e.clipboardData?.getData("text/plain");
+    if (t) { this.paste(t, mode, Grid.clipId(e.clipboardData)); return; }
+    const pic = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith("image/"));
+    if (pic && this.hooks.onPasteImage) this.hooks.onPasteImage(pic);
   }
 
   private bind() {
@@ -3112,29 +3155,34 @@ export class Grid {
       this.startEdit("replace", "");
     });
     // (If copy() refuses, it has said why; keep the browser from copying the empty sink instead.)
-    this.sink.addEventListener("copy", (e) => {
+    const onCopy = (e: ClipboardEvent) => {
       const t = this.copy();
       e.preventDefault();
       if (t !== null) this.writeClip(e.clipboardData, t);
-    });
-    this.sink.addEventListener("cut", (e) => {
+    };
+    const onCut = (e: ClipboardEvent) => {
       const t = this.copy(true);
       e.preventDefault();
       if (t !== null) this.writeClip(e.clipboardData, t);
-    });
-    this.sink.addEventListener("paste", (e) => {
-      e.preventDefault();
-      const mode = this.pastePlainNext ? "plain" : "normal";
-      this.pastePlainNext = false;
-      clearTimeout(this.pastePlainTimer);
-      // Text wins over a picture: spreadsheets (Numbers, Excel) put a picture
-      // of the copied cells on the clipboard alongside the data, and the data
-      // is what's wanted. A picture is pasted only when there's no text.
-      const t = e.clipboardData?.getData("text/plain");
-      if (t) { this.paste(t, mode, Grid.clipId(e.clipboardData)); return; }
-      const pic = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith("image/"));
-      if (pic && this.hooks.onPasteImage) this.hooks.onPasteImage(pic);
-    });
+    };
+    this.sink.addEventListener("copy", onCopy);
+    this.sink.addEventListener("cut", onCut);
+    this.sink.addEventListener("paste", (e) => this.onPasteEvent(e));
+    // On a Mac the web view only offers Copy and Cut (⌘C, ⌘X, the Edit menu)
+    // when text is selected, and the sink never holds any: cancelling
+    // "beforecopy"/"beforecut" is how a page says it copies by itself, so
+    // they always work. Without it they could stop working until relaunch.
+    for (const ev of ["beforecopy", "beforecut", "beforepaste"]) this.sink.addEventListener(ev, (e) => e.preventDefault());
+    // If keyboard focus has ended up nowhere in particular (after a menu or a
+    // dialog closed, say), copy and paste still go to the sheet.
+    const loose = (e: Event) => {
+      const t = e.target as HTMLElement | null;
+      return !!this.doc && !this.editing && (!t || t === document.body || t === document.documentElement);
+    };
+    for (const ev of ["beforecopy", "beforecut", "beforepaste"]) document.addEventListener(ev, (e) => { if (loose(e)) e.preventDefault(); });
+    document.addEventListener("copy", (e) => { if (loose(e)) { onCopy(e); this.focus(); } });
+    document.addEventListener("cut", (e) => { if (loose(e)) { onCut(e); this.focus(); } });
+    document.addEventListener("paste", (e) => { if (loose(e)) { this.onPasteEvent(e); this.focus(); } });
     // Ctrl+Shift+V (Cmd+Shift+V): paste without formatting. Windows still
     // fires "paste"; on a Mac the Edit menu's "Paste without Formatting"
     // sends one. Remember to drop the formatting for that paste only, and if
