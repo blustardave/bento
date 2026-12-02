@@ -11,7 +11,7 @@ import { validName } from "./fcore";
 import { ACCENTS, applyAccent } from "./accent";
 import { decodeBento, encodeBento, isBentoPath, looksLikeBento, sheetFromData, sheetToData } from "./bento";
 import {
-  FileRef, forgetRecent, isNotAllowed, isTauri, launchFiles, noteRecent, onFileDrop, onOpenFiles, pickFiles, pickSavePath, readFile,
+  FileRef, forgetRecent, hideFileExtension, isNotAllowed, isTauri, launchFiles, noteRecent, onFileDrop, onOpenFiles, pickFiles, pickSavePath, readFile, setFilePreview,
   recentFiles, windowControls, writeFile,
 } from "./native";
 import { MenuItem, closeMenus, dialogKeys, formDialog, modal, showMenu, toast } from "./ui";
@@ -28,6 +28,7 @@ import { appVersion, initUpdater } from "./updater";
 import { MAX_COLS, basename, cellName, clamp, colIndex, colName, el, formatInt, formatStat, maxOf, nextFrame, parseNum } from "./util";
 import { cmdKey, isAltGr, isMac, keys, localiseTitles, osName } from "./platform";
 import { WheelZoom } from "./wheelzoom";
+import { sheetPreview } from "./thumbnail";
 import { ScrollAssist } from "./scrollassist";
 
 type Theme = "system" | "light" | "dusk" | "dark";
@@ -344,6 +345,15 @@ export class App {
     return true;
   }
 
+  /** A saved .bento's Finder icon: a picture of its first sheet (Mac only). */
+  private async finderPreview(book: Book, path: string) {
+    if (!isMac || !isTauri || !isBentoPath(path)) return;
+    try {
+      const png = await sheetPreview(book);
+      if (png) await setFilePreview(path, png);
+    } catch (e) { console.warn("Couldn't set the Finder preview", e); }
+  }
+
   /** AutoSave: write a .bento back to where it lives, without any fuss. */
   private async saveQuietly(book: Book): Promise<boolean> {
     if (!book.path || !isBentoPath(book.path)) return false;
@@ -351,6 +361,7 @@ export class App {
     try {
       const path = book.path;
       await book.saveWith(async () => writeFile(path, await encodeBento(book)));
+      void this.finderPreview(book, path);
       this.autoSaveWarned.delete(book.id);
       this.render();
       return true;
@@ -425,10 +436,12 @@ export class App {
       if (r !== "bento") return r === "saved";
     }
     let path = doc.path;
+    let picked = false;
     if (!path || !isBentoPath(path) || saveAs || !isTauri) {
       const suggested = (doc.path ?? doc.name).replace(/\.[^.\\/]+$/, "") + ".bento";
       path = await pickSavePath(suggested, "bento");
       if (!path) return false;
+      picked = true;
     }
     let clean: boolean;
     try {
@@ -443,6 +456,10 @@ export class App {
     doc.path = path;
     doc.name = basename(path);
     if (isTauri) doc.source = { name: doc.name, path };
+    // In Finder, like a Numbers file: a picture of the sheet as its icon, and
+    // (when first saved somewhere) the extension hidden.
+    void this.finderPreview(doc.book, path);
+    if (picked && isMac) void hideFileExtension(path);
     // Edited while it was being written: the change isn't on disk yet, so the
     // file stays unsaved and its recovery copy stays.
     if (clean) {

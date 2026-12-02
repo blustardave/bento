@@ -3,6 +3,8 @@
 
 mod access;
 mod files;
+#[cfg(target_os = "macos")]
+mod mac;
 
 use access::{normalize, Access};
 use files::{file_args, percent_decode};
@@ -50,6 +52,39 @@ fn write_file(state: tauri::State<'_, AccessState>, request: Request<'_>) -> Res
         return Err("Expected file contents".into());
     };
     files::atomic_write(&real, bytes).map_err(|e| format!("Couldn't save {}: {}", path, e))
+}
+
+/// Only .bento files get Finder treatment (preview icon, hidden extension).
+fn bento_only(path: &Path) -> Result<(), String> {
+    let ok = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("bento"));
+    if ok { Ok(()) } else { Err("Only .bento files get a preview".into()) }
+}
+
+/// Give a saved .bento a picture of its sheet as its Finder icon, as a Numbers
+/// file has (PNG bytes as the body, the path in `x-path`). Nothing elsewhere.
+#[tauri::command]
+fn set_file_preview(state: tauri::State<'_, AccessState>, request: Request<'_>) -> Result<(), String> {
+    let raw = request.headers().get("x-path").and_then(|v| v.to_str().ok()).ok_or("Missing file path")?;
+    let real = check(&state, Path::new(&percent_decode(raw)?))?;
+    bento_only(&real)?;
+    let InvokeBody::Raw(png) = request.body() else {
+        return Err("Expected a picture".into());
+    };
+    #[cfg(target_os = "macos")]
+    mac::set_file_icon(&real, png);
+    #[cfg(not(target_os = "macos"))]
+    let _ = png;
+    Ok(())
+}
+
+/// Hide a newly saved .bento's extension in Finder, as Numbers does.
+#[tauri::command]
+fn hide_file_extension(state: tauri::State<'_, AccessState>, path: String) -> Result<(), String> {
+    let real = check(&state, Path::new(&path))?;
+    bento_only(&real)?;
+    #[cfg(target_os = "macos")]
+    mac::hide_extension(&real);
+    Ok(())
 }
 
 /// Bento's private folder for crash-recovery copies (created if missing).
@@ -431,6 +466,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             read_file,
+            set_file_preview,
+            hide_file_extension,
             write_file,
             launch_files,
             reveal_window,

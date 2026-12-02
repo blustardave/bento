@@ -32,6 +32,11 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         // Keep the original file's permissions (e.g. read-only for others).
         if let Some(meta) = &existing {
             let _ = std::fs::set_permissions(&tmp, meta.permissions());
+            // …and on a Mac its Finder details: tags, a hidden extension, a
+            // preview icon. They live in extended attributes, which would
+            // otherwise stay behind with the old file.
+            #[cfg(target_os = "macos")]
+            copy_mac_attributes(&target, &tmp);
         }
         std::fs::rename(&tmp, &target)?;
         // Make the rename itself durable on systems that need it.
@@ -48,6 +53,22 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&tmp);
     }
     result
+}
+
+/// Copy a file's extended attributes and access list to another (macOS `copyfile`).
+#[cfg(target_os = "macos")]
+fn copy_mac_attributes(from: &Path, to: &Path) {
+    use std::ffi::CString;
+    use std::os::raw::{c_char, c_int, c_void};
+    use std::os::unix::ffi::OsStrExt;
+    extern "C" {
+        fn copyfile(from: *const c_char, to: *const c_char, state: *mut c_void, flags: u32) -> c_int;
+    }
+    const COPYFILE_ACL: u32 = 1 << 0;
+    const COPYFILE_XATTR: u32 = 1 << 2;
+    let (Ok(a), Ok(b)) = (CString::new(from.as_os_str().as_bytes()), CString::new(to.as_os_str().as_bytes())) else { return };
+    // SAFETY: both are valid NUL-terminated paths; no copy state is passed.
+    unsafe { copyfile(a.as_ptr(), b.as_ptr(), std::ptr::null_mut(), COPYFILE_ACL | COPYFILE_XATTR) };
 }
 
 /// A new, empty temp file next to `target`, under a name nobody could have guessed.
@@ -175,6 +196,22 @@ mod tests {
         let p = d.join("név és ár 😀.csv");
         atomic_write(&p, b"x").unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), b"x");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn keeps_the_files_extended_attributes() {
+        // Finder tags, a hidden extension and a preview icon live in extended
+        // attributes: saving must not drop them.
+        let d = dir("xattr");
+        let p = d.join("a.bento");
+        std::fs::write(&p, b"old").unwrap();
+        let ok = std::process::Command::new("xattr").args(["-w", "com.example.bento-test", "kept"]).arg(&p).status().map(|s| s.success()).unwrap_or(false);
+        if !ok { return; } // no xattr tool here: nothing to check
+        atomic_write(&p, b"new").unwrap();
+        let out = std::process::Command::new("xattr").args(["-p", "com.example.bento-test"]).arg(&p).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "kept");
+        assert_eq!(std::fs::read(&p).unwrap(), b"new");
     }
 
     #[cfg(unix)]

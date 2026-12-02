@@ -98,6 +98,20 @@ export async function writeFile(path: string, bytes: Uint8Array): Promise<void> 
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
+/** A saved .bento's Finder icon: a picture of its sheet (Mac only; quietly does nothing elsewhere). */
+export async function setFilePreview(path: string, png: Uint8Array): Promise<void> {
+  if (!isTauri) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("set_file_preview", png, { headers: { "x-path": encodeURIComponent(path) } }).catch(() => {});
+}
+
+/** Hide a newly saved .bento's extension in Finder, as Numbers does (Mac only). */
+export async function hideFileExtension(path: string): Promise<void> {
+  if (!isTauri) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("hide_file_extension", { path }).catch(() => {});
+}
+
 export async function launchFiles(): Promise<string[]> {
   if (!isTauri) return [];
   const { invoke } = await import("@tauri-apps/api/core");
