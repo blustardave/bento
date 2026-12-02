@@ -2284,7 +2284,7 @@ export class Grid {
       const px = 13 * z;
       es.font = `${px}px "Cascadia Mono", "Cascadia Code", Consolas, "SF Mono", Menlo, "Courier New", monospace`;
       es.lineHeight = Math.round(px * 1.45) + "px";
-      es.padding = `${Math.max(0, Math.round((this.rh - px * 1.45) / 2))}px ${this.pad - 1}px`;
+      es.padding = this.editorPadding(Math.round(px * 1.45));
       es.background = "";
       es.color = "";
       es.textDecoration = "none";
@@ -2296,7 +2296,7 @@ export class Grid {
       const px = ptToPx(s.size ?? DEFAULT_SIZE) * z;
       es.font = this.cellFont(s);
       es.lineHeight = Math.round(px * 1.35) + "px";
-      es.padding = `${Math.max(0, Math.round((this.rh - px * 1.35) / 2))}px ${this.pad - 1}px`;
+      es.padding = this.editorPadding(Math.round(px * 1.35));
       // The cell's own fill, so typing doesn't flash a different colour.
       es.background = resolveColor(s.fill, this.theme) ?? "";
       es.color = resolveColor(s.color, this.theme) ?? "";
@@ -2305,6 +2305,18 @@ export class Grid {
       es.whiteSpace = s.wrap === "wrap" ? "pre-wrap" : "pre";
       this.editorWraps = s.wrap === "wrap";
     }
+  }
+
+  /**
+   * Padding that puts the editor's text where the grid draws it: the box
+   * starts one grid line before the cell, inside a 2px border, so take those
+   * off the cell's own padding. Vertically, a line of `lh` is centred in the row.
+   */
+  private editorPadding(lh: number): string {
+    const L = this.lw, T = this.S(2);
+    this.editor.style.borderWidth = T + "px";
+    const top = Math.max(0, (this.rh - lh) / 2 + L - T);
+    return `${top}px ${Math.max(0, this.pad + L - T)}px 0`;
   }
 
   /** Coloured copy of the formula drawn under the (see-through) editor text, and a live result. */
@@ -2451,23 +2463,26 @@ export class Grid {
     this.editor.style.visibility = offscreen ? "hidden" : "visible";
     this.ctx.font = this.editor.style.font || this.font;
     const lh = parseFloat(this.editor.style.lineHeight) || 18;
+    // The box sits exactly where the selection outline was (from the grid
+    // line before the cell to the grid line after it), so starting to type
+    // doesn't move the border or the text. It only grows once the text no
+    // longer fits: wider for longer text, a line taller for each new line.
+    const L = this.lw;
+    const cellW = cw + L;
     let width: number, nlines: number;
     if (this.editorWraps) {
-      width = cw + 3;
+      width = cellW;
       nlines = this.wrapLines(this.editor.value, cw - this.pad * 2).length;
     } else {
       const lines = this.editor.value.split("\n");
       let tw = 0;
       for (const l of lines) tw = Math.max(tw, this.ctx.measureText(l).width);
-      width = clamp(Math.ceil(tw + this.pad * 2 + 14), cw + 3, Math.max(cw + 3, this.w - x - 16));
+      width = clamp(Math.ceil(tw + this.pad * 2 + 2 * L + 4), cellW, Math.max(cellW, this.w - x - 16));
       nlines = lines.length;
     }
-    // One line fills the cell exactly (the padding centres it there);
-    // each extra line grows the box by a line.
-    const height = ch + 2 + Math.max(0, nlines - 1) * lh;
+    const height = ch + L + Math.max(0, nlines - 1) * lh;
     Object.assign(this.editor.style, {
-      // Same edges as the selection outline (2px, centred on the grid lines).
-      left: x - 1 + "px", top: y - 1 + "px", width: width - 1 + "px", height: height + "px",
+      left: x - L + "px", top: y - L + "px", width: width + "px", height: height + "px",
     });
     this.paintFormula();
   }
