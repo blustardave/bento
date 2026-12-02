@@ -1561,12 +1561,31 @@ export class App {
   }
 
   /** Data rows covered by the selection (filter-aware). */
+  /** Data rows in the selection, every ⌘-clicked range included, in order. */
   private selectedDataRows(): number[] {
     const d = this.active!;
-    const s = selRect(d.sel);
-    const out: number[] = [];
-    for (let r = s.r0; r <= s.r1; r++) out.push(d.dataRow(r));
-    return out;
+    const out = new Set<number>();
+    for (const q of allRects(d.sel)) for (let r = q.r0; r <= q.r1; r++) out.add(d.dataRow(r));
+    return [...out].sort((a, b) => a - b);
+  }
+
+  /** Columns in the selection, every ⌘-clicked range included, in order. */
+  private selectedCols(): number[] {
+    const d = this.active!;
+    const out = new Set<number>();
+    for (const q of allRects(d.sel)) for (let c = q.c0; c <= q.c1; c++) out.add(c);
+    return [...out].sort((a, b) => a - b);
+  }
+
+  /** Runs of consecutive numbers, last run first (so deleting one doesn't move the next). */
+  private runsFromEnd(list: number[]): [number, number][] {
+    const runs: [number, number][] = [];
+    for (const v of list) {
+      const last = runs[runs.length - 1];
+      if (last && v === last[0] + last[1]) last[1]++;
+      else runs.push([v, 1]);
+    }
+    return runs.reverse();
   }
 
   private rowItems() {
@@ -1590,6 +1609,7 @@ export class App {
     const d = this.active!;
     const s = selRect(d.sel);
     const n = s.c1 - s.c0 + 1;
+    const all = this.selectedCols();
     const cols = n === 1 ? "column" : `${n} columns`;
     const item = (label: string, action: () => void, extra: Partial<Extract<MenuItem, { label: string }>> = {}) => ({ label, action, ...extra }) as Extract<MenuItem, { label: string }>;
     return {
@@ -1599,7 +1619,11 @@ export class App {
         this.grid.select({ ar: d.sel.ar, ac: s.c1 + 1, fr: d.sel.fr, fc: s.c1 + n }, false);
         this.afterStructure();
       }, { icon: ROWCOL_ICONS.right }),
-      del: item(n === 1 ? "Delete column" : `Delete ${cols}`, () => { d.deleteCols(s.c0, n); this.afterStructure(); }, { danger: true }),
+      del: item(all.length === 1 ? "Delete column" : `Delete ${all.length} columns`, () => {
+        // Several picked columns: one undo step, deleting from the right.
+        d.book.transaction("Delete columns", () => { for (const [at, k] of this.runsFromEnd(all)) d.deleteCols(at, k); });
+        this.afterStructure();
+      }, { danger: true }),
     };
   }
 
@@ -1777,13 +1801,17 @@ export class App {
     if (!d || d.loading !== null) return;
     const s = selRect(d.sel);
     const c = d.sel.ac;
-    const n = s.c1 - s.c0 + 1;
+    const picked = this.selectedCols();
+    const n = picked.length;
     const what = n === 1 ? "column" : `${n} columns`;
     const cols = this.colItems();
     const hideRange = () => {
-      d.setColumnsHidden(Array.from({ length: s.c1 - s.c0 + 1 }, (_, k) => s.c0 + k), true);
+      d.setColumnsHidden(picked, true);
       // Move the selection off the hidden columns.
-      const next = s.c1 + 1 < d.displayCols() ? s.c1 + 1 : Math.max(0, s.c0 - 1);
+      const lastPicked = picked[picked.length - 1];
+      let next = lastPicked + 1;
+      while (next < d.displayCols() && picked.includes(next)) next++;
+      if (next >= d.displayCols()) next = Math.max(0, picked[0] - 1);
       this.grid.select({ ar: d.sel.ar, ac: next, fr: d.sel.ar, fc: next }, false);
       this.onChange();
     };
@@ -1814,7 +1842,7 @@ export class App {
     const d = this.active;
     if (!d || d.loading !== null) return;
     const s = selRect(d.sel);
-    const n = s.r1 - s.r0 + 1;
+    const n = this.selectedDataRows().length;
     const what = n === 1 ? "row" : `${formatInt(n)} rows`;
     const rows = this.rowItems();
     const c = d.sel.ac;
@@ -1869,11 +1897,12 @@ export class App {
     const z = this.grid.zoom;
     void z;
     const isCol = axis === "col";
-    const n = isCol ? s.c1 - s.c0 + 1 : s.r1 - s.r0 + 1;
+    const pickedCols = this.selectedCols(), pickedRows = this.selectedDataRows();
+    const n = isCol ? pickedCols.length : pickedRows.length;
     const current = isCol ? d.width(s.c0) : (d.rowHeight(d.dataRow(s.r0)) || 22);
     const title = isCol
-      ? (n === 1 ? `Resize column ${colName(s.c0)}` : `Resize columns ${colName(s.c0)}–${colName(s.c1)}`)
-      : (n === 1 ? `Resize row ${formatInt(d.dataRow(s.r0) + 1)}` : `Resize rows ${formatInt(d.dataRow(s.r0) + 1)}–${formatInt(d.dataRow(s.r1) + 1)}`);
+      ? (n === 1 ? `Resize column ${colName(pickedCols[0])}` : `Resize ${n} columns`)
+      : (n === 1 ? `Resize row ${formatInt(pickedRows[0] + 1)}` : `Resize ${formatInt(n)} rows`);
     const input = el("input", { class: "field num", type: "number", min: isCol ? "20" : "12", max: isCol ? "2000" : "1000", value: String(Math.round(current)) }) as HTMLInputElement;
     const mode = { v: "set" as "set" | "fit" };
     const setOpt = el("label", { class: "radio" }, el("input", { type: "radio", name: "rz", checked: "" }), el("span", { text: isCol ? "Width" : "Height" }), el("span", { class: "with-unit" }, input, el("span", { class: "unit", text: "px" })));
@@ -1888,14 +1917,14 @@ export class App {
         if (!Number.isFinite(v) || v <= 0) { input.focus(); return false; }
         if (isCol) {
           const before = new Map(d.widths);
-          for (let c = s.c0; c <= s.c1; c++) d.widths.set(c, clamp(Math.round(v), 20, 2000));
+          for (const c of pickedCols) d.widths.set(c, clamp(Math.round(v), 20, 2000));
           d.commitWidths(before, "Resize columns");
           this.grid.invalidate();
           this.onChange();
         }
         else { d.setRowHeights(this.selectedDataRows(), clamp(Math.round(v), 12, 1000)); this.onChange(); }
       } else {
-        if (isCol) for (let c = s.c0; c <= s.c1; c++) this.grid.autoFit(c);
+        if (isCol) for (const c of pickedCols) this.grid.autoFit(c);
         else { d.setRowHeights(this.selectedDataRows(), null, "Fit rows"); this.onChange(); }
       }
       return true;

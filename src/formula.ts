@@ -5,7 +5,7 @@
  * ------------------------------------------------------------------ */
 import {
   Any, ArrV, ERR, Env, FErr, LamV, Node, RefV, Val, EngineLike,
-  at, dims, formatNumber, isArr, isErr, isFormulaText, isLam, isMulti, isOmit, isRef, literal, lookupEnv, parse, rewriteRefs,
+  at, colsText, dims, formatNumber, isArr, isErr, isFormulaText, isLam, isMulti, isOmit, isRef, literal, lookupEnv, parse, rewriteRefs,
   scalar, toArr, toNum, toStr, compareOp, COMPARE_OPS, OMIT, dateOf, sheetPrefix, tokenize,
 } from "./fcore";
 import type { Ctx } from "./functions";
@@ -580,7 +580,7 @@ export class Engine implements EngineLike {
           out.push({ sheet: t.sh, r1: Math.min(t.r, b.r), c1: Math.min(t.c, b.c), r2: Math.max(t.r, b.r), c2: Math.max(t.c, b.c), s: t.s + 1, e: b.e + 1 });
           i += 2;
         } else out.push({ sheet: t.sh, r1: t.r, c1: t.c, r2: t.r, c2: t.c, s: t.s + 1, e: t.e + 1 });
-      } else if (t.t === "cols") out.push({ sheet: t.sh, r1: -1, c1: Math.min(t.c1, t.c2), r2: -1, c2: Math.max(t.c1, t.c2), s: t.s + 1, e: t.e + 1 });
+      } else if (t.t === "cols") out.push({ sheet: t.sh, r1: t.rs ?? -1, c1: Math.min(t.c1, t.c2), r2: -1, c2: Math.max(t.c1, t.c2), s: t.s + 1, e: t.e + 1 });
       else if (t.t === "rows") out.push({ sheet: t.sh, r1: Math.min(t.r1, t.r2), c1: -1, r2: Math.max(t.r1, t.r2), c2: -1, s: t.s + 1, e: t.e + 1 });
     }
     return out;
@@ -595,7 +595,9 @@ export class Engine implements EngineLike {
     const want = (target ?? this.sheetName()).toLowerCase();
     for (const [fr, fc] of list) {
       const refs = Engine.references(this.host.raw(fr, fc));
-      if (refs.some((x) => (x.sheet ?? me).toLowerCase() === want && (x.r1 < 0 || (r >= x.r1 && r <= x.r2)) && (x.c1 < 0 || (c >= x.c1 && c <= x.c2)))) out.push([fr, fc]);
+      // -1 is an open end: A:A has neither, A10:A only an end.
+      const within = (i: number, a: number, b: number) => (a < 0 || i >= a) && (b < 0 || i <= b);
+      if (refs.some((x) => (x.sheet ?? me).toLowerCase() === want && within(r, x.r1, x.r2) && within(c, x.c1, x.c2))) out.push([fr, fc]);
     }
     return out;
   }
@@ -693,7 +695,7 @@ function shapeOf(n: Node): [number, number] | null {
     case "ref": return n.sh2 ? null : [1, 1];
     case "range": {
       if (n.sh2) return null;
-      const h = n.r1 < 0 ? Infinity : n.r2 - n.r1 + 1, w = n.c1 < 0 ? Infinity : n.c2 - n.c1 + 1;
+      const h = n.r1 < 0 || n.r2 < 0 ? Infinity : n.r2 - n.r1 + 1, w = n.c1 < 0 || n.c2 < 0 ? Infinity : n.c2 - n.c1 + 1;
       return [h, w];
     }
     case "paren": return shapeOf(n.a);
@@ -795,7 +797,12 @@ export function shiftFormula(src: string, axis: "row" | "col", at_: number, delt
     }
     if (t.t === "cols" && axis === "col") {
       const c1 = shift(t.c1), c2 = shift(t.c2);
-      return c1 === null || c2 === null ? "#REF!" : prefix + (t.a1 ? "$" : "") + colName(c1) + ":" + (t.a2 ? "$" : "") + colName(c2);
+      return c1 === null || c2 === null ? "#REF!" : prefix + colsText(t, c1, c2);
+    }
+    // A10:C: the start row moves with rows (deleted: the range starts where they were).
+    if (t.t === "cols" && axis === "row" && t.rs !== undefined) {
+      const rs = shift(t.rs) ?? at_;
+      return rs !== t.rs ? prefix + colsText(t, t.c1, t.c2, rs) : null;
     }
     if (t.t === "rows" && axis === "row") {
       const r1 = shift(t.r1), r2 = shift(t.r2);
@@ -816,7 +823,11 @@ export function remapFormula(src: string, axis: "row" | "col", map: (i: number) 
     }
     if (t.t === "cols" && axis === "col") {
       const c1 = map(t.c1), c2 = map(t.c2);
-      return c1 !== t.c1 || c2 !== t.c2 ? prefix + (t.a1 ? "$" : "") + colName(Math.min(c1, c2)) + ":" + (t.a2 ? "$" : "") + colName(Math.max(c1, c2)) : null;
+      return c1 !== t.c1 || c2 !== t.c2 ? prefix + colsText(t, Math.min(c1, c2), Math.max(c1, c2)) : null;
+    }
+    if (t.t === "cols" && axis === "row" && t.rs !== undefined) {
+      const rs = map(t.rs);
+      return rs !== t.rs ? prefix + colsText(t, t.c1, t.c2, rs) : null;
     }
     if (t.t === "rows" && axis === "row") {
       const r1 = map(t.r1), r2 = map(t.r2);
@@ -840,7 +851,8 @@ export function offsetFormula(src: string, dr: number, dc: number): string {
     }
     if (t.t === "cols") {
       const c1 = t.a1 ? t.c1 : t.c1 + dc, c2 = t.a2 ? t.c2 : t.c2 + dc;
-      return c1 < 0 || c2 < 0 ? "#REF!" : prefix + (t.a1 ? "$" : "") + colName(c1) + ":" + (t.a2 ? "$" : "") + colName(c2);
+      const rs = t.rs === undefined || t.ras ? t.rs : t.rs + dr;
+      return c1 < 0 || c2 < 0 || (rs !== undefined && rs < 0) ? "#REF!" : prefix + colsText(t, c1, c2, rs);
     }
     const r1 = t.a1 ? t.r1 : t.r1 + dr, r2 = t.a2 ? t.r2 : t.r2 + dr;
     return r1 < 0 || r2 < 0 ? "#REF!" : prefix + (t.a1 ? "$" : "") + (r1 + 1) + ":" + (t.a2 ? "$" : "") + (r2 + 1);
@@ -889,7 +901,7 @@ export function renameSheetInFormula(src: string, from: string, to: string): str
     const a = same(t.sh) ? to : t.sh!, b = t.sh2 ? (same(t.sh2) ? to : t.sh2) : undefined;
     const rest = (() => {
       if (t.t === "ref") return (t.ca ? "$" : "") + colName(t.c) + (t.ra ? "$" : "") + (t.r + 1);
-      if (t.t === "cols") return (t.a1 ? "$" : "") + colName(t.c1) + ":" + (t.a2 ? "$" : "") + colName(t.c2);
+      if (t.t === "cols") return colsText(t, t.c1, t.c2);
       return (t.a1 ? "$" : "") + (t.r1 + 1) + ":" + (t.a2 ? "$" : "") + (t.r2 + 1);
     })();
     return sheetPrefix(b ? `${a}:${b}` : a) + rest;

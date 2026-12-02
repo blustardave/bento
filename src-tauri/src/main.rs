@@ -307,10 +307,12 @@ struct Launch {
 #[tauri::command]
 fn launch_files(state: tauri::State<'_, Launch>, access: tauri::State<'_, AccessState>) -> Vec<String> {
     // Take the pending list and flip `ready` under the same lock, so a file
-    // Finder sends in between can't fall through the gap.
+    // Finder sends in between can't fall through the gap. Files Finder sent
+    // before the app was set up are granted here, now that access exists.
     let mut pending = state.pending.lock().unwrap();
-    let mut files = grant_all(&access, file_args(std::env::args().collect(), None));
-    files.append(&mut pending);
+    let mut paths = file_args(std::env::args().collect(), None);
+    paths.append(&mut pending);
+    let files = grant_all(&access, paths);
     state.ready.store(true, std::sync::atomic::Ordering::SeqCst);
     files
 }
@@ -454,17 +456,22 @@ fn main() {
                         .filter_map(|u| u.to_file_path().ok())
                         .map(|p| p.to_string_lossy().into_owned())
                         .collect();
-                    let files = grant_all(&_app.state::<AccessState>(), paths);
                     let state = _app.state::<Launch>();
                     let mut pending = state.pending.lock().unwrap();
+                    // Launching Bento by opening a file, macOS can send this before
+                    // `setup` has made the access state: asking for it then would
+                    // crash. Until the page is ready, the paths just wait (and are
+                    // granted in `launch_files`).
                     if state.ready.load(std::sync::atomic::Ordering::SeqCst) {
                         drop(pending);
+                        let Some(access) = _app.try_state::<AccessState>() else { return };
+                        let files = grant_all(&access, paths);
                         let _ = _app.emit("open-files", files);
                         if let Some(w) = _app.get_webview_window("main") {
                             let _ = w.set_focus();
                         }
                     } else {
-                        pending.extend(files);
+                        pending.extend(paths);
                     }
                 }
                 // Quitting from the Dock, or logging out, on a Mac: go through

@@ -3,7 +3,7 @@
  * The engine (formula.ts) evaluates; functions.ts holds the library.
  * ------------------------------------------------------------------ */
 import { textSerial } from "./format";
-import { colIndex, parseNum } from "./util";
+import { colIndex, colName, parseNum } from "./util";
 
 export class FErr {
   constructor(public readonly code: string) {}
@@ -270,7 +270,8 @@ export type Tok =
   | { t: "num"; v: number; s: number; e: number }
   | { t: "str"; v: string; s: number; e: number }
   | { t: "ref"; r: number; c: number; s: number; e: number; ra: boolean; ca: boolean; sh?: string; sh2?: string; shs?: number }
-  | { t: "cols"; c1: number; c2: number; s: number; e: number; a1: boolean; a2: boolean; sh?: string; sh2?: string; shs?: number }
+  // A:C, or with a start row, A10:C (row 10 down to the end of the sheet).
+  | { t: "cols"; c1: number; c2: number; s: number; e: number; a1: boolean; a2: boolean; sh?: string; sh2?: string; shs?: number; rs?: number; ras?: boolean }
   | { t: "rows"; r1: number; r2: number; s: number; e: number; a1: boolean; a2: boolean; sh?: string; sh2?: string; shs?: number }
   | { t: "id"; v: string; s: number; e: number }
   | { t: "op"; v: string; s: number; e: number }
@@ -278,6 +279,8 @@ export type Tok =
 
 const REF_RE = /^(\$?)([A-Za-z]{1,3})(\$?)(\d+)/;
 const COLS_RE = /^(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})(?![A-Za-z0-9_(])/;
+/** A10:C — from a cell down to the end of the sheet, as in Google Sheets. */
+const OPEN_RE = /^(\$?)([A-Za-z]{1,3})(\$?)(\d+):(\$?)([A-Za-z]{1,3})(?![A-Za-z0-9_(.!$])/;
 const ROWS_RE = /^(\$?)(\d+):(\$?)(\d+)(?![A-Za-z0-9_.(])/;
 const SHEET_RE = /^(?:'((?:[^']|'')+)'|([A-Za-z_À-￿][A-Za-z0-9_.À-￿]*(?::[A-Za-z_À-￿][A-Za-z0-9_.À-￿]*)?))!/;
 const MAX_COL = 16384, MAX_ROW = 1048576;
@@ -327,6 +330,9 @@ export function tokenize(src: string): Tok[] {
       i = j + m[0].length;
     } else if ((m = ROWS_RE.exec(r2)) && (sh !== undefined || !/[\d.]/.test(src[i - 1] ?? ""))) {
       out.push({ t: "rows", r1: Number(m[2]) - 1, r2: Number(m[4]) - 1, a1: !!m[1], a2: !!m[3], s: i, e: j + m[0].length, sh, sh2, shs });
+      i = j + m[0].length;
+    } else if ((m = OPEN_RE.exec(r2)) && colIndex(m[2].toUpperCase()) < MAX_COL && colIndex(m[6].toUpperCase()) < MAX_COL && Number(m[4]) >= 1 && Number(m[4]) <= MAX_ROW) {
+      out.push({ t: "cols", c1: colIndex(m[2].toUpperCase()), c2: colIndex(m[6].toUpperCase()), a1: !!m[1], a2: !!m[5], rs: Number(m[4]) - 1, ras: !!m[3], s: i, e: j + m[0].length, sh, sh2, shs });
       i = j + m[0].length;
     } else if ((m = REF_RE.exec(r2)) && !/^[A-Za-z0-9_(.]/.test(r2.slice(m[0].length)) && colIndex(m[2].toUpperCase()) < MAX_COL && Number(m[4]) >= 1 && Number(m[4]) <= MAX_ROW) {
       out.push({ t: "ref", c: colIndex(m[2].toUpperCase()), r: Number(m[4]) - 1, ca: !!m[1], ra: !!m[3], s: i, e: j + m[0].length, sh, sh2, shs });
@@ -409,7 +415,7 @@ export function parse(src: string): Node {
       case "num": node = { k: "lit", v: t.v, s, e: t.e }; break;
       case "str": node = { k: "lit", v: t.v, s, e: t.e }; break;
       case "err": node = { k: "lit", v: new FErr(t.v), s, e: t.e }; break;
-      case "cols": node = { k: "range", r1: -1, c1: Math.min(t.c1, t.c2), r2: -1, c2: Math.max(t.c1, t.c2), sh: t.sh, sh2: t.sh2, s, e: t.e }; break;
+      case "cols": node = { k: "range", r1: t.rs ?? -1, c1: Math.min(t.c1, t.c2), r2: -1, c2: Math.max(t.c1, t.c2), sh: t.sh, sh2: t.sh2, s, e: t.e }; break;
       case "rows": node = { k: "range", r1: Math.min(t.r1, t.r2), c1: -1, r2: Math.max(t.r1, t.r2), c2: -1, sh: t.sh, sh2: t.sh2, s, e: t.e }; break;
       case "ref": {
         if (isOp(":") && toks[p + 1]?.t === "ref" && !(toks[p + 1] as { sh?: string }).sh) {
@@ -539,6 +545,12 @@ export function rewriteRefs(src: string, f: (t: RefTok, prefix: string) => strin
 export function isFormulaText(src: string): boolean {
   if (!src.startsWith("=")) return false;
   try { parse(src.slice(1)); return true; } catch { return false; }
+}
+
+/** Text for a column range token (A:C, or A10:C with its start row), with new columns / start row. */
+export function colsText(t: Extract<Tok, { t: "cols" }>, c1: number, c2: number, rs = t.rs): string {
+  const start = rs === undefined ? "" : (t.ras ? "$" : "") + (rs + 1);
+  return (t.a1 ? "$" : "") + colName(c1) + start + ":" + (t.a2 ? "$" : "") + colName(c2);
 }
 
 /** Text for a sheet name inside a reference: quoted when it needs to be. */

@@ -40,7 +40,9 @@
         "frame-src": "'none'"
       },
       "devCsp": null,
-      "dangerousDisableAssetCspModification": ["style-src"]
+      "dangerousDisableAssetCspModification": [
+        "style-src"
+      ]
     }
   },
   "bundle": {
@@ -55,7 +57,7 @@
       "icons/icon.ico"
     ],
     "publisher": "blustardave",
-    "copyright": "Copyright © 2026 blustardave",
+    "copyright": "Copyright \u00a9 2026 blustardave",
     "homepage": "https://github.com/blustardave/bento",
     "category": "Productivity",
     "shortDescription": "A minimal, fast CSV editor",
@@ -67,7 +69,18 @@
         ],
         "name": "Bento sheet",
         "description": "Bento spreadsheet",
-        "role": "Editor"
+        "role": "Editor",
+        "contentTypes": [
+          "com.blustardave.bento.sheet"
+        ],
+        "exportedType": {
+          "identifier": "com.blustardave.bento.sheet",
+          "conformsTo": [
+            "public.data",
+            "public.content"
+          ]
+        },
+        "mimeType": "application/x-bento"
       },
       {
         "ext": [
@@ -75,7 +88,10 @@
         ],
         "name": "CSV file",
         "description": "Comma-separated values",
-        "role": "Editor"
+        "role": "Editor",
+        "contentTypes": [
+          "public.comma-separated-values-text"
+        ]
       },
       {
         "ext": [
@@ -83,7 +99,10 @@
         ],
         "name": "TSV file",
         "description": "Tab-separated values",
-        "role": "Editor"
+        "role": "Editor",
+        "contentTypes": [
+          "public.tab-separated-values-text"
+        ]
       }
     ],
     "windows": {

@@ -53,7 +53,7 @@ type Drag =
   | { kind: "deselect" }
   | { kind: "cols" }
   | { kind: "rows" }
-  | { kind: "resize"; col: number; startX: number; startW: number; before: Map<number, number> }
+  | { kind: "resize"; col: number; cols: number[]; startX: number; startW: number; before: Map<number, number> }
   | { kind: "fill"; src: Rect }
   | { kind: "move"; src: Rect; grabR: number; grabC: number }
   | { kind: "freezeRows" }
@@ -436,6 +436,15 @@ export class Grid {
   fullCol(): number { return Math.max(0, this.doc!.displayCols() - 1); }
 
   /** Does a range cover whole columns / whole rows? */
+  /** Every whole column selected (several, with ⌘-clicked headers), in order. */
+  selectedWholeCols(): number[] {
+    const d = this.doc;
+    if (!d) return [];
+    const out = new Set<number>();
+    for (const q of allRects(d.sel)) if (this.isWholeCols(q)) for (let c = q.c0; c <= q.c1; c++) out.add(c);
+    return [...out].sort((a, b) => a - b);
+  }
+
   isWholeCols(r: Rect): boolean { return r.r0 === 0 && r.r1 >= this.fullRow(); }
   isWholeRows(r: Rect): boolean { return r.c0 === 0 && r.c1 >= this.fullCol(); }
 
@@ -1388,7 +1397,8 @@ export class Grid {
 
   /** The formula bar, so clicks can put references into it too. */
   private bar: HTMLInputElement | null = null;
-  private pointRef: { field: HTMLInputElement | HTMLTextAreaElement; start: number; end: number; ar: number; ac: number } | null = null;
+  /** A reference being pointed at while typing a formula: cells, or whole columns / rows (from the headers). */
+  private pointRef: { field: HTMLInputElement | HTMLTextAreaElement; start: number; end: number; ar: number; ac: number; kind?: "cells" | "cols" | "rows" } | null = null;
   private pointing = false;
 
   setFormulaBar(input: HTMLInputElement) {
@@ -1413,11 +1423,17 @@ export class Grid {
   }
 
   /** Put (or update) a pointed-at reference in the formula being typed. */
-  private insertPointRef(f: HTMLInputElement | HTMLTextAreaElement, r1: number, c1: number, r2: number, c2: number, fresh: boolean) {
+  private insertPointRef(f: HTMLInputElement | HTMLTextAreaElement, r1: number, c1: number, r2: number, c2: number, fresh: boolean, kind: "cells" | "cols" | "rows" = fresh ? "cells" : this.pointRef?.kind ?? "cells") {
     const d = this.doc!;
-    const a = colName(Math.min(c1, c2)) + (d.dataRow(Math.min(r1, r2)) + 1);
-    const b = colName(Math.max(c1, c2)) + (d.dataRow(Math.max(r1, r2)) + 1);
-    const ref = a === b ? a : `${a}:${b}`;
+    let ref: string;
+    // Clicking a column header gives A:A (dragging, A:C); a row header 3:3, as in Sheets.
+    if (kind === "cols") ref = colName(Math.min(c1, c2)) + ":" + colName(Math.max(c1, c2));
+    else if (kind === "rows") ref = (d.dataRow(Math.min(r1, r2)) + 1) + ":" + (d.dataRow(Math.max(r1, r2)) + 1);
+    else {
+      const a = colName(Math.min(c1, c2)) + (d.dataRow(Math.min(r1, r2)) + 1);
+      const b = colName(Math.max(c1, c2)) + (d.dataRow(Math.max(r1, r2)) + 1);
+      ref = a === b ? a : `${a}:${b}`;
+    }
     const caret = f.selectionStart ?? f.value.length;
     const p = this.pointRef;
     const replacing = p && p.field === f && (!fresh || caret === p.end);
@@ -1429,7 +1445,7 @@ export class Grid {
     const pos = start + ref.length;
     f.focus();
     f.setSelectionRange(pos, pos);
-    this.pointRef = { field: f, start, end: pos, ar: fresh ? r1 : p!.ar, ac: fresh ? c1 : p!.ac };
+    this.pointRef = { field: f, start, end: pos, ar: fresh ? r1 : p!.ar, ac: fresh ? c1 : p!.ac, kind };
     this.pointing = true;
     f.dispatchEvent(new Event("input", { bubbles: true }));
     this.pointing = false;
@@ -1453,25 +1469,24 @@ export class Grid {
       if (d.view) continue;
       const r1 = ref.r1 < 0 ? 0 : ref.r1, r2 = ref.r2 < 0 ? d.displayRows() - 1 : Math.min(ref.r2, d.displayRows() - 1);
       const c1 = ref.c1 < 0 ? 0 : ref.c1, c2 = ref.c2 < 0 ? d.displayCols() - 1 : Math.min(ref.c2, d.displayCols() - 1);
-      const x0 = this.colLeft(c1), y0 = this.rowTop(r1);
+      // From the grid line before the range to the grid line after it, like
+      // the selection outline, so the border sits exactly on the grid lines.
+      const L = this.lw;
+      const x0 = this.colLeft(c1) - L, y0 = this.rowTop(r1) - L;
       const x1 = this.colLeft(c2) + this.cw(c2), y1 = this.rowTop(r2) + this.rowH(r2);
       if (x1 < 0 || y1 < 0 || x0 > this.w || y0 > this.h) continue;
       ctx.save();
-      // The reference the caret is on stands out; the rest stay quiet.
-      ctx.globalAlpha = hot ? 0.2 : 0.08;
+      // A light tint and a dashed border in the reference's colour (as in
+      // Google Sheets); the reference the caret is on is tinted a little more.
+      ctx.globalAlpha = hot ? 0.16 : 0.09;
       ctx.fillStyle = color;
-      ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
-      ctx.globalAlpha = active && !hot ? 0.6 : 1;
+      ctx.fillRect(x0 + L, y0 + L, x1 - x0 - L, y1 - y0 - L);
+      ctx.globalAlpha = 1;
       ctx.strokeStyle = color;
-      const lw = hot ? 2.5 : 1.5;
-      ctx.lineWidth = lw;
-      ctx.strokeRect(Math.round(x0) + lw / 2, Math.round(y0) + lw / 2, Math.round(x1 - x0) - lw, Math.round(y1 - y0) - lw);
-      if (hot) {
-        // Little corner squares, like a selection.
-        ctx.globalAlpha = 1;
-        ctx.fillStyle = color;
-        for (const [cx, cy] of [[x0, y0], [x1, y0], [x0, y1], [x1, y1]]) ctx.fillRect(Math.round(cx) - 3, Math.round(cy) - 3, 6, 6);
-      }
+      const T = this.S(2);
+      ctx.lineWidth = T;
+      ctx.setLineDash([this.S(4), this.S(3)]);
+      ctx.strokeRect(x0 + T / 2, y0 + T / 2, x1 - x0 - T, y1 - y0 - T);
       ctx.restore();
     }
   }
@@ -2949,11 +2964,12 @@ export class Grid {
       e.preventDefault();
       // Typing a formula: clicking a cell puts its reference in.
       const ff = this.formulaField();
-      if (ff && e.button === 0 && this.zoneAt(x, y) === "cell" && this.expectsRef(ff)) {
+      const pz = this.zoneAt(x, y);
+      if (ff && e.button === 0 && (pz === "cell" || pz === "col" || pz === "row") && this.expectsRef(ff)) {
         let r = this.rowAt(y), c = this.colAt(x);
-        const m = this.mergeAt(r, c);
+        const m = pz === "cell" ? this.mergeAt(r, c) : null;
         if (m) { r = m.r0; c = m.c0; }
-        this.insertPointRef(ff, r, c, r, c, true);
+        this.insertPointRef(ff, r, c, r, c, true, pz === "col" ? "cols" : pz === "row" ? "rows" : "cells");
         this.drag = { kind: "pointref" };
         sc.setPointerCapture(e.pointerId);
         return;
@@ -2962,11 +2978,11 @@ export class Grid {
       this.focus();
       if (e.button === 2) {
         const zone = this.zoneAt(x, y);
-        const s = selRect(d.sel);
         const r = this.rowAt(y), c = this.colAt(x);
-        const inside = zone === "cell" ? r >= s.r0 && r <= s.r1 && c >= s.c0 && c <= s.c1
-          : zone === "col" ? c >= s.c0 && c <= s.c1 && this.isWholeCols(s)
-          : zone === "row" ? r >= s.r0 && r <= s.r1 && this.isWholeRows(s) : true;
+        // Inside any of the selected ranges (⌘-clicked ones too): keep them all for the menu.
+        const inside = zone === "corner" || allRects(d.sel).some((q) => zone === "cell" ? r >= q.r0 && r <= q.r1 && c >= q.c0 && c <= q.c1
+          : zone === "col" ? c >= q.c0 && c <= q.c1 && this.isWholeCols(q)
+          : r >= q.r0 && r <= q.r1 && this.isWholeRows(q));
         if (!inside) this.pointSelect(zone, x, y, false);
         return;
       }
@@ -3006,7 +3022,9 @@ export class Grid {
       }
       const rc = this.resizeColAt(x, y);
       if (rc >= 0) {
-        this.drag = { kind: "resize", col: rc, startX: x, startW: d.width(rc), before: new Map(d.widths) };
+        // Dragging the edge of one of several selected columns resizes them all, as in Sheets.
+        const picked = this.selectedWholeCols();
+        this.drag = { kind: "resize", col: rc, cols: picked.includes(rc) ? picked : [rc], startX: x, startW: d.width(rc), before: new Map(d.widths) };
         sc.setPointerCapture(e.pointerId);
         return;
       }
@@ -3043,7 +3061,8 @@ export class Grid {
       this.pointer = { x, y };
       const drag = this.drag;
       if (drag?.kind === "resize") {
-        d.widths.set(drag.col, clamp(drag.startW + (x - drag.startX) / this.zoom, 24, 2000));
+        const w = clamp(drag.startW + (x - drag.startX) / this.zoom, 24, 2000);
+        for (const c of drag.cols) d.widths.set(c, w);
         this.invalidate();
         return;
       }

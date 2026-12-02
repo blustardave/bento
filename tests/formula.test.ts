@@ -1,4 +1,5 @@
 import { Doc, Book } from "../src/doc";
+import { shiftFormula, offsetFormula } from "../src/formula";
 import { eq, done } from "./assert";
 
 
@@ -213,6 +214,22 @@ eq(book.names.get("QTY")!.ref, "'Fruit stall'!$B$2:$B$5", "rename sheet rewrites
   d.setRowHeights([1], 40);
   d.insertRows(2, 1, 1);
   eq([d.style(2, 1).b, d.rowHeight(2), d.raw(2, 0)], [true, 40, ""], "insert row below takes formatting and height");
+}
+
+/* Open-ended ranges: A10:C runs from row 10 to the end of the sheet (as in Google Sheets). */
+{
+  const d = new Doc("o", null);
+  d.load([["1", "10"], ["2", "20"], ["3", "30"], ["4", "40"]]);
+  d.setCells([{ r: 0, c: 3, v: "=SUM(A2:A)" }, { r: 1, c: 3, v: "=SUM(A3:B)" }, { r: 2, c: 3, v: "=SUM(A:A)" }, { r: 3, c: 3, v: "=COUNT($A$2:$A)" }]);
+  eq([d.display(0, 3), d.display(1, 3), d.display(2, 3), d.display(3, 3)], ["9", "77", "10", "3"], "A2:A, A3:B, A:A and $A$2:$A");
+  d.setCells([{ r: 9, c: 0, v: "100" }]);
+  eq(d.display(0, 3), "109", "a value typed further down is included");
+  eq(shiftFormula("=SUM(A10:C)", "row", 2, 3), "=SUM(A13:C)", "inserting rows above moves the start row");
+  eq(shiftFormula("=SUM(A10:C)", "row", 20, 3), "=SUM(A10:C)", "inserting rows below leaves it");
+  eq(shiftFormula("=SUM(A10:C)", "col", 1, 1), "=SUM(A10:D)", "inserting a column inside widens it");
+  eq(offsetFormula("=SUM(A10:C)", 2, 1), "=SUM(B12:D)", "copying moves it like a reference");
+  eq(offsetFormula("=SUM($A$10:C)", 2, 1), "=SUM($A$10:D)", "$ parts stay put");
+  eq(offsetFormula("=SUM(A1:A10)", 1, 0), "=SUM(A2:A11)", "an ordinary range is unchanged");
 }
 
 done("FORMULAS");
