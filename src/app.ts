@@ -1,6 +1,6 @@
 import { CsvParser, Delimiter, LineEnding, looksLikeHeader, sniffDelimiter, sniffLineEnding } from "./csv";
 import { Book, Doc, allRects, selRect } from "./doc";
-import { Encoding, decodeBytes, encodeText } from "./encoding";
+import { Encoding, decodeBytes, encodeText, encodingLabel, unencodable } from "./encoding";
 import { openFilter } from "./filter";
 import { FindPanel } from "./find";
 import { Grid, type PasteMode } from "./grid";
@@ -14,7 +14,7 @@ import {
   FileRef, forgetRecent, isNotAllowed, isTauri, launchFiles, noteRecent, onFileDrop, onOpenFiles, pickFiles, pickSavePath, readFile,
   recentFiles, windowControls, writeFile,
 } from "./native";
-import { MenuItem, closeMenus, formDialog, modal, showMenu, toast } from "./ui";
+import { MenuItem, closeMenus, dialogKeys, formDialog, modal, showMenu, toast } from "./ui";
 import { ToolButton, divider, grow, icon, toolButton } from "./toolbar";
 import { ZOOMS } from "./grid";
 import { AutoSaver, RecoveredFile, autoSaveEnabled } from "./autosave";
@@ -25,7 +25,7 @@ import { ObjectLayer, SHAPES } from "./objects";
 import { CHART_TYPES, chartData, dataRegion, parseRange, rangeText } from "./chart";
 import type { ChartObject, ChartType, ShapeObject, ShapeType, SheetObject } from "./doc";
 import { appVersion, initUpdater } from "./updater";
-import { basename, cellName, clamp, colIndex, colName, el, formatInt, formatStat, maxOf, nextFrame, parseNum } from "./util";
+import { MAX_COLS, basename, cellName, clamp, colIndex, colName, el, formatInt, formatStat, maxOf, nextFrame, parseNum } from "./util";
 import { cmdKey, isAltGr, isMac, keys, localiseTitles, osName } from "./platform";
 import { WheelZoom } from "./wheelzoom";
 
@@ -82,6 +82,7 @@ export class App {
       onDropdown: (r, c, x, y) => this.dropdownMenu(r, c, x, y),
       onPasteImage: (f) => this.insertImageFile(f, "over"),
       onPastePlain: () => this.clipboardPaste("plain"),
+      onShowSheet: (doc) => this.showSheet(doc),
     });
     this.objects = new ObjectLayer(this.grid, {
       doc: () => this.active,
@@ -235,6 +236,16 @@ export class App {
 
   /** Read and parse a file into a doc, with optional overrides. */
   private async load(doc: Doc, ref: FileRef, opts: { delim?: Delimiter; encoding?: Encoding } = {}) {
+    try {
+      await this.loadInto(doc, ref, opts);
+    } catch (e) {
+      // Don't leave the tab stuck on "Reading…" with Save turned off.
+      if (doc.loading !== null) { doc.loading = null; this.render(); }
+      throw e;
+    }
+  }
+
+  private async loadInto(doc: Doc, ref: FileRef, opts: { delim?: Delimiter; encoding?: Encoding }) {
     doc.loading = 0;
     this.renderLoading();
     const bytes = await readFile(ref);
@@ -272,7 +283,11 @@ export class App {
       this.renderLoading();
       await nextFrame();
     }
+    if (p.rows.some((row) => row.length > MAX_COLS)) {
+      throw new Error(`${ref.name} has more than ${formatInt(MAX_COLS)} columns, which is more than Bento can open. Nothing in the file was changed.`);
+    }
     doc.load(p.rows);
+    doc.csvLoaded();
     doc.widths.clear();
     doc.filters.clear();
     doc.view = null;
@@ -333,10 +348,8 @@ export class App {
     if (!book.path || !isBentoPath(book.path)) return false;
     if (this.grid.editing && this.active?.book === book) return false; // wait until the edit is committed
     try {
-      const token = book.token;
-      await writeFile(book.path, await encodeBento(book));
-      // Only mark saved if nothing changed while writing.
-      if (book.token === token) book.markSaved();
+      const path = book.path;
+      await book.saveWith(async () => writeFile(path, await encodeBento(book)));
       this.autoSaveWarned.delete(book.id);
       this.render();
       return true;
@@ -390,7 +403,7 @@ export class App {
       if (!sh.widths.size) this.grid.autoFitInitial(sh);
       sh.remeasureAll();
     }
-    book.structureDirty = true; // recovered work counts as unsaved
+    book.markDirty(); // recovered work counts as unsaved
     const blank = this.active && !this.active.path && !this.active.book.dirty && this.active.rows.length === 0 ? this.active : null;
     if (blank) this.docs.splice(this.docs.indexOf(blank), 1, book.sheet);
     else this.docs.push(book.sheet);
@@ -416,8 +429,10 @@ export class App {
       path = await pickSavePath(suggested, "bento");
       if (!path) return false;
     }
+    let clean: boolean;
     try {
-      await writeFile(path, await encodeBento(doc.book));
+      const to = path;
+      clean = await doc.book.saveWith(async () => writeFile(to, await encodeBento(doc.book)));
     } catch (e) {
       // A file from an earlier session that Bento may no longer write to: ask where instead.
       if (isNotAllowed(e) && !saveAs) return this.save(doc, true);
@@ -427,9 +442,12 @@ export class App {
     doc.path = path;
     doc.name = basename(path);
     if (isTauri) doc.source = { name: doc.name, path };
-    doc.book.markSaved();
-    this.autosaver.discard(doc.book.id);
-    this.autosaver.settled(doc.book);
+    // Edited while it was being written: the change isn't on disk yet, so the
+    // file stays unsaved and its recovery copy stays.
+    if (clean) {
+      this.autosaver.discard(doc.book.id);
+      this.autosaver.settled(doc.book);
+    }
     this.addRecent(path);
     this.render();
     toast(`Saved ${doc.name}`);
@@ -447,30 +465,48 @@ export class App {
     if (doc.hasFormatting()) lost.push(doc.objects.length ? "formatting, charts and pictures" : "formatting");
     if (doc.merges.length) lost.push("merged cells");
     if (doc.book.names.size) lost.push("named ranges");
-    // Formulas written as their results are gone from the file for good, so that's a loss too.
-    if (doc.saveFormulasAs !== "formulas" && doc.hasFormulas()) lost.push("formulas (only their results are saved)");
+    // Formulas typed into a CSV can be saved as formulas (text starting with
+    // "=", which spreadsheets read back as formulas) or as their results. Not
+    // decided yet: ask. Saving results loses the formulas, so that's a loss.
+    const formulas = doc.hasFormulas();
+    const askFormulas = formulas && doc.saveFormulasAs === null;
+    if (formulas && doc.saveFormulasAs === "values") lost.push("formulas (only their results are saved)");
+    const asValues = () => doc.saveFormulasAs === "values";
+    let text = doc.toText(asValues());
+    const bad = unencodable(text, doc.encoding);
+    if (bad.length) lost.push(`characters ${encodingLabel(doc.encoding, doc.bom)} can't hold (${bad.join(" ")}), which become "?"`);
     const key = lost.join("|");
     const ok = this.csvLossOk.get(doc.book) ?? "";
     // Ask again if something new would be lost since the last "yes".
-    if (lost.length && !lost.every((l) => ok.split("|").includes(l))) {
-      const choice = await modal(`Save ${doc.name} as plain CSV?`,
-        `A CSV only holds the values in this sheet, so the ${lost.join(", ")} won't be kept. To keep everything, save a Bento copy instead.`,
-        [{ label: "Save a Bento copy…", value: "bento" as const, aside: true }, { label: "Cancel", value: "cancel" as const }, { label: "Save CSV", value: "csv" as const, primary: true }]);
+    const askLoss = lost.length > 0 && !lost.every((l) => ok.split("|").includes(l));
+    if (askLoss || askFormulas) {
+      const parts: string[] = [];
+      if (askLoss) parts.push(`A CSV only holds the values in this sheet, so the ${lost.join(", ")} won't be kept. To keep everything, save a Bento copy instead.`);
+      if (askFormulas) parts.push("This sheet has formulas. The CSV can keep them as formulas, which Excel and Google Sheets read back as formulas, or hold only their current results.");
+      const choice = await modal(`Save ${doc.name} as plain CSV?`, parts.join(" "),
+        askFormulas
+          ? [{ label: "Save a Bento copy…", value: "bento" as const, aside: true }, { label: "Cancel", value: "cancel" as const },
+            { label: "Save results", value: "values" as const }, { label: "Keep formulas", value: "formulas" as const, primary: true }]
+          : [{ label: "Save a Bento copy…", value: "bento" as const, aside: true }, { label: "Cancel", value: "cancel" as const }, { label: "Save CSV", value: "csv" as const, primary: true }]);
       if (choice === null || choice === "cancel") return "cancel";
       if (choice === "bento") return "bento";
-      this.csvLossOk.set(doc.book, key);
+      if (choice === "values" || choice === "formulas") doc.saveFormulasAs = choice;
+      if (askLoss) this.csvLossOk.set(doc.book, key);
+      // Built again: the choice may have changed it, and it must match the moment the save starts.
+      text = doc.toText(asValues());
     }
+    let clean: boolean;
     try {
-      const text = doc.toText(doc.saveFormulasAs !== "formulas");
-      await writeFile(doc.path!, encodeText(text, doc.encoding, doc.bom));
+      clean = await doc.book.saveWith(() => writeFile(doc.path!, encodeText(text, doc.encoding, doc.bom)));
     } catch (e) {
       if (isNotAllowed(e)) return "bento";
       toast(String(e instanceof Error ? e.message : e), true);
       return "cancel";
     }
-    doc.book.markSaved();
-    this.autosaver.discard(doc.book.id);
-    this.autosaver.settled(doc.book);
+    if (clean) {
+      this.autosaver.discard(doc.book.id);
+      this.autosaver.settled(doc.book);
+    }
     this.addRecent(doc.path);
     this.render();
     toast(`Saved ${doc.name}`);
@@ -492,10 +528,17 @@ export class App {
     this.exportOpts.set(doc, opts);
     const base = (doc.path ?? doc.name).replace(/\.[^.\\/]+$/, "");
     const sheetPart = doc.book.sheets.length > 1 ? ` - ${doc.sheetName}` : "";
+    const text = doc.toText((opts.formulas ?? "values") !== "formulas", { delim: opts.delim, eol: opts.eol });
+    const bad = unencodable(text, opts.encoding);
+    if (bad.length) {
+      const go = await modal(`Export as ${encodingLabel(opts.encoding, opts.bom)}?`,
+        `Some characters can't be saved in ${encodingLabel(opts.encoding, opts.bom)} (${bad.join(" ")}) and will become "?". Choose UTF-8 to keep them.`,
+        [{ label: "Cancel", value: false }, { label: "Export anyway", value: true, primary: true }]);
+      if (!go) return false;
+    }
     const path = await pickSavePath(base + sheetPart + (opts.delim === "\t" ? ".tsv" : ".csv"), "csv");
     if (!path) return false;
     try {
-      const text = doc.toText((opts.formulas ?? "values") !== "formulas", { delim: opts.delim, eol: opts.eol });
       await writeFile(path, encodeText(text, opts.encoding, opts.bom));
       toast(`Exported ${basename(path)}${doc.hasFormatting() ? " (formatting isn't kept in CSV)" : ""}`);
       return true;
@@ -519,7 +562,7 @@ export class App {
       const delim = select("Separator", [[",", "Comma ( , )"], [";", "Semicolon ( ; )"], ["\t", "Tab"], ["|", "Pipe ( | )"]], cur.delim);
       const enc = select("Encoding", [["utf-8", "UTF-8"], ["utf-8-bom", "UTF-8 with BOM (best for Excel)"], ["windows-1252", "Windows-1252"], ["utf-16le", "UTF-16 LE"]],
         cur.encoding === "utf-8" && cur.bom ? "utf-8-bom" : cur.encoding);
-      const eol = select("Line endings", [["\r\n", "Windows (CRLF)"], ["\n", "Mac / Linux (LF)"]], cur.eol);
+      const eol = select("Line endings", [["\r\n", "Windows (CRLF)"], ["\n", "Mac / Linux (LF)"], ...(cur.eol === "\r" ? [["\r", "Classic Mac (CR)"] as [string, string]] : [])], cur.eol);
       const hasF = mode === "export" && doc.hasFormulas();
       const formulas = select("Formulas", [["values", "Export the calculated values"], ["formulas", "Keep formulas as text"]], cur.formulas);
       const ok = el("button", { class: "btn primary", text: mode === "export" ? "Export…" : "Reopen" });
@@ -536,10 +579,7 @@ export class App {
       );
       const scrim = el("div", { class: "scrim" }, box);
       const done = (v: Parameters<typeof resolve>[0]) => { scrim.remove(); window.removeEventListener("keydown", onKey, true); this.grid.focus(); resolve(v); };
-      const onKey = (e: KeyboardEvent) => {
-        if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done(null); }
-        else if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); ok.click(); }
-      };
+      const onKey = dialogKeys(box, () => ok.click(), () => done(null));
       ok.addEventListener("click", () => {
         const e = enc.sel.value;
         done({
@@ -583,9 +623,7 @@ export class App {
     if (!d) return;
     const book = d.book;
     const sheet = this.makeSheet(book, book.freshName());
-    book.sheets.splice(book.current + 1, 0, sheet);
-    book.structureDirty = true;
-    book.recalcAll();
+    book.addSheet(sheet, book.current + 1);
     this.showSheet(sheet);
   }
 
@@ -595,9 +633,7 @@ export class App {
     sheetFromData(copy, sheetToData(doc));
     copy.sheetName = book.freshName(`${doc.sheetName} copy`.replace(/\d+$/, "") + " ");
     copy.remeasureAll();
-    book.sheets.splice(book.sheets.indexOf(doc) + 1, 0, copy);
-    book.structureDirty = true;
-    book.recalcAll();
+    book.addSheet(copy, book.sheets.indexOf(doc) + 1, "Duplicate sheet");
     this.showSheet(copy);
   }
 
@@ -606,19 +642,15 @@ export class App {
     if (doc.protected) { toast(`"${doc.sheetName}" is protected — unprotect it first`); return; }
     if (book.sheets.length < 2) { toast("A file needs at least one sheet"); return; }
     if (doc.rows.length || doc.objects.length) {
-      // Enter cancels here: deleting a sheet can't be undone.
-      const ok = await modal(`Delete "${doc.sheetName}"?`, "This removes the sheet and everything on it. You can't undo this.", [
+      // Enter cancels here: the safe choice, though Undo brings the sheet back.
+      const ok = await modal(`Delete "${doc.sheetName}"?`, "This removes the sheet and everything on it. Undo brings it back.", [
         { label: "Delete", value: true, danger: true },
         { label: "Cancel", value: false, primary: true },
       ]);
       if (!ok) return;
     }
-    const i = book.sheets.indexOf(doc);
-    book.sheets.splice(i, 1);
-    book.structureDirty = true;
-    book.recalcAll();
-    const next = book.sheets[Math.min(i, book.sheets.length - 1)];
-    if (this.active === doc) this.showSheet(next);
+    book.deleteSheet(doc);
+    if (this.active === doc) this.showSheet(book.sheet);
     else this.render();
   }
 
@@ -626,9 +658,7 @@ export class App {
     const book = doc.book;
     const i = book.sheets.indexOf(doc), j = i + dir;
     if (j < 0 || j >= book.sheets.length) return;
-    [book.sheets[i], book.sheets[j]] = [book.sheets[j], book.sheets[i]];
-    book.current = book.sheets.indexOf(this.active!);
-    book.structureDirty = true;
+    book.moveSheet(i, j);
     this.render();
   }
 
@@ -688,8 +718,7 @@ export class App {
       { label: "Rename", disabled: locked, action: () => this.renameSheet(doc) },
       { label: "Change colour", action: () => this.tabColorPicker(doc, anchor) },
       { label: locked ? "Unprotect sheet" : "Protect sheet", action: () => {
-        doc.protected = !locked;
-        book.structureDirty = true;
+        book.setProtected(doc, !locked);
         this.render();
         toast(locked ? `"${doc.sheetName}" can be renamed and deleted again` : `"${doc.sheetName}" is protected from renaming and deleting`);
       } },
@@ -708,7 +737,7 @@ export class App {
     const theme = (document.documentElement.dataset.theme ?? "light") as "light" | "dark" | "dusk";
     const box = el("div", { class: "palette" });
     let close = () => {};
-    const pick = (v: string | undefined) => { doc.tabColor = v; doc.book.structureDirty = true; close(); this.render(); };
+    const pick = (v: string | undefined) => { doc.book.setTabColor(doc, v); close(); this.render(); };
     const reset = el("button", { class: "reset", text: "No colour" });
     reset.addEventListener("click", () => pick(undefined));
     box.append(reset);
@@ -807,12 +836,7 @@ export class App {
           els.forEach((t) => (t.style.transform = ""));
           tabs.classList.remove("reordering", "settling");
           tab.classList.remove("lifted");
-          if (to !== i) {
-            book.sheets.splice(i, 1);
-            book.sheets.splice(to, 0, s);
-            book.current = book.sheets.indexOf(this.active!);
-            book.structureDirty = true;
-          }
+          if (to !== i) book.moveSheet(i, to);
           this.render();
         };
         const up = () => {
@@ -1149,8 +1173,8 @@ export class App {
     this.zoomInput.addEventListener("blur", () => this.refreshToolbar());
 
     bar.append(
-      t("undo", toolButton({ icon: "undo", title: keys("Undo (Ctrl+Z)"), onClick: withDoc((d) => this.grid.applyUndo(d.undo())) })),
-      t("redo", toolButton({ icon: "redo", title: keys("Redo (Ctrl+Y)"), onClick: withDoc((d) => this.grid.applyUndo(d.redo())) })),
+      t("undo", toolButton({ icon: "undo", title: keys("Undo (Ctrl+Z)"), onClick: withDoc(() => this.grid.undoStep(false)) })),
+      t("redo", toolButton({ icon: "redo", title: keys("Redo (Ctrl+Y)"), onClick: withDoc(() => this.grid.undoStep(true)) })),
       zoomBox,
       divider(), ...f.numbers,
       divider(), ...f.font,
@@ -1243,7 +1267,6 @@ export class App {
     if (count > 5_000_000) { toast("That selection is too big to format in one go", true); return; }
     const cells: { r: number; c: number }[] = [];
     for (const s of rects) for (let r = s.r0; r <= s.r1; r++) {
-      if (d.view && r >= d.view.length) break;
       const dr = d.dataRow(r);
       for (let c = s.c0; c <= s.c1; c++) cells.push({ r: dr, c });
     }
@@ -2012,7 +2035,6 @@ export class App {
       const r1 = this.grid.isWholeCols(rect) ? Math.max(rect.r0, Math.min(rect.r1, Math.max(d.rows.length, 100) - 1)) : rect.r1;
       if ((r1 - rect.r0 + 1) * (rect.c1 - rect.c0 + 1) > 200_000) { toast("That's too many cells for checkboxes", true); return; }
       for (let r = rect.r0; r <= r1; r++) {
-        if (d.view && r >= d.view.length) break;
         const dr = d.dataRow(r);
         for (let c = rect.c0; c <= rect.c1; c++) {
           const id = d.styleId(dr, c);

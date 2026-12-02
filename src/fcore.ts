@@ -520,6 +520,9 @@ export function rewriteRefs(src: string, f: (t: RefTok, prefix: string) => strin
   if (!src.startsWith("=")) return src;
   let toks: Tok[];
   try { toks = tokenize(src.slice(1)); } catch { return src; }
+  // Text that only starts with "=" ("=== see A1 ===") isn't a formula: its
+  // "references" are just words, so leave it exactly as typed.
+  if (!isFormulaText(src)) return src;
   const body = src.slice(1);
   let out = "";
   let last = 0;
@@ -530,6 +533,12 @@ export function rewriteRefs(src: string, f: (t: RefTok, prefix: string) => strin
     if (rep !== null) { out += body.slice(last, t.s) + rep; last = t.e; }
   }
   return "=" + out + body.slice(last);
+}
+
+/** Does this parse as a formula? (Text such as "=== Totals ===" doesn't.) */
+export function isFormulaText(src: string): boolean {
+  if (!src.startsWith("=")) return false;
+  try { parse(src.slice(1)); return true; } catch { return false; }
 }
 
 /** Text for a sheet name inside a reference: quoted when it needs to be. */

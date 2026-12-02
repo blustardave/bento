@@ -6,12 +6,8 @@ import { applyNumFmt } from "../src/format";
 import { parseNum, maxOf } from "../src/util";
 import { defineName } from "../src/formulatools";
 import { FindPanel } from "../src/find";
+import { eq, done } from "./assert";
 
-let fails = 0;
-function eq(a: unknown, b: unknown, msg: string) {
-  const ja = JSON.stringify(a), jb = JSON.stringify(b);
-  if (ja !== jb) { fails++; console.log(`FAIL ${msg}\n  got ${ja}\n  exp ${jb}`); }
-}
 const sheets = () => {
   const book = new Book("b", null);
   const s1 = new Doc("b", null, book); book.sheets.push(s1); s1.sheetName = "S1";
@@ -24,12 +20,14 @@ const sheets = () => {
   const { book, s1, s2 } = sheets();
   s1.setCells([{ r: 0, c: 0, v: "5" }]);
   defineName(s2, "Total", "S1!$A$1");
-  s1.undo(); // undo an unrelated edit on another sheet
-  eq([...book.names.keys()], ["TOTAL"], "undoing an edit doesn't delete a name made since");
-  s2.undo();
-  eq(book.names.size, 0, "undo removes the name that was just defined");
-  s2.redo();
-  eq([...book.names.keys()], ["TOTAL"], "redo brings it back");
+  // One history for the file: undo takes back the newest step first, whichever sheet it's on.
+  book.undo();
+  eq([book.names.size, s1.raw(0, 0)], [0, "5"], "undo removes the name that was just defined, and keeps the earlier edit");
+  book.undo();
+  eq([book.names.size, s1.raw(0, 0)], [0, ""], "the next undo takes back the edit");
+  book.redo();
+  book.redo();
+  eq([[...book.names.keys()], s1.raw(0, 0)], [["TOTAL"], "5"], "redo brings both back");
   // Deleting rows a name points at still updates (and undo restores) the name.
   s1.load([["1"], ["2"], ["3"]]);
   defineName(s1, "Third", "S1!$A$3");
@@ -182,5 +180,52 @@ const sheets = () => {
   eq(d.raw(4, 0), "=SUM(A1:A3)", "with “In formulas”, the formula itself is edited");
 }
 
-console.log(fails ? `${fails} DATA FAILURE(S)` : "DATA PASS");
-if (fails) process.exit(1);
+/* Text that only starts with "=" isn't rewritten like a formula (AUDIT.md D2). */
+{
+  const note = "=== see B2 and A1 ===";
+  const words = "=Notes about A2 here";
+  const mk = () => {
+    const d = new Doc("t", null);
+    d.load([["k", "note", "f"], ["2", note, "=A2*10"], ["1", words, "=A3*10"]]);
+    d.frozenRows = 1;
+    return d;
+  };
+  let d = mk();
+  d.sortBy(0, false);
+  eq([d.raw(1, 1), d.raw(2, 1)], [words, note], "sorting moves notes without changing them");
+  eq([d.raw(1, 2), d.raw(2, 2)], ["=A2*10", "=A3*10"], "real formulas still follow their row on sort");
+  d = mk();
+  d.insertRows(1, 1);
+  eq([d.raw(2, 1), d.raw(2, 2)], [note, "=A3*10"], "inserting a row leaves notes alone but shifts formulas");
+  d = mk();
+  d.deleteRows([0]);
+  eq([d.raw(0, 1), d.raw(0, 2)], [note, "=A1*10"], "deleting a row leaves notes alone (no #REF!) but shifts formulas");
+  d = mk();
+  d.insertCols(0, 1);
+  eq([d.raw(1, 2), d.raw(1, 3)], [note, "=B2*10"], "inserting a column leaves notes alone but shifts formulas");
+  d = mk();
+  d.moveBlock("row", 1, 1, 2, d.sel);
+  eq(d.rows.map((r) => r[1]), ["note", words, note], "moving a row leaves notes alone");
+
+  const book = new Book("b", null);
+  const s1 = new Doc("b", null, book); s1.sheetName = "Data"; book.sheets.push(s1);
+  const s2 = new Doc("b", null, book); s2.sheetName = "Other"; book.sheets.push(s2);
+  s1.load([["5"]]);
+  s2.load([["=Data!A1"], ["=== copied from Data!A1 ==="]]);
+  book.renameSheet(s1, "Input");
+  eq([s2.raw(0, 0), s2.raw(1, 0)], ["=Input!A1", "=== copied from Data!A1 ==="], "renaming a sheet leaves notes alone but updates formulas");
+}
+
+/* Deleting a row with its own height turns the variable-height drawing off again (D11). */
+{
+  const d = new Doc("t", null);
+  d.load([["a"], ["b"], ["c"]]);
+  d.setRowHeights([1], 50);
+  eq(d.anyTall, true, "a hand-set height makes rows vary");
+  d.deleteRows([1]);
+  eq(d.anyTall, false, "deleting that row makes them all the same again");
+  d.undo();
+  eq([d.anyTall, d.rowMeta().heights], [true, [[1, 50]]], "undo brings the row and its height back");
+}
+
+done("DATA");

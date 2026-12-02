@@ -1,3 +1,9 @@
+/**
+ * The most columns a sheet can have. Formulas key each cell as
+ * row * MAX_COLS + column, so a column past this would read another row's cell.
+ */
+export const MAX_COLS = 65_536;
+
 /** Column index (0-based) → spreadsheet letters: 0 → A, 25 → Z, 26 → AA. */
 export function colName(c: number): string {
   let s = "";

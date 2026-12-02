@@ -3,12 +3,9 @@ import "./dom";
 import { WheelZoom, SCROLL_TAIL_MS } from "../src/wheelzoom";
 import { isAltGr, cmdKey, isMac } from "../src/platform";
 import { sameClipText, rangesGrid } from "../src/grid";
+import { modal } from "../src/ui";
+import { eq, done } from "./assert";
 
-let fails = 0;
-function eq(a: unknown, b: unknown, msg: string) {
-  const ja = JSON.stringify(a), jb = JSON.stringify(b);
-  if (ja !== jb) { fails++; console.log(`FAIL ${msg}\n  got ${ja}\n  exp ${jb}`); }
-}
 const ev = (o: Partial<{ ctrlKey: boolean; metaKey: boolean; deltaY: number; deltaMode: number }>) => ({ ctrlKey: false, metaKey: false, deltaY: 0, deltaMode: 0, ...o });
 
 /* The copy-zooms-the-app bug: scrolling, then pressing Ctrl to copy during the scroll's tail. */
@@ -61,5 +58,26 @@ eq(rangesGrid([cell(0, 0), cell(0, 2), cell(2, 0)]), null, "a missing corner doe
 eq(rangesGrid([{ r0: 0, c0: 0, r1: 2, c1: 2 }, cell(1, 1)]), null, "overlapping ranges don't");
 eq(rangesGrid([cell(1, 1), cell(1, 1), cell(1, 3)]), { rows: [1], cols: [1, 3] }, "the same range twice counts once");
 
-console.log(fails ? `${fails} INPUT FAILURE(S)` : "INPUT PASS");
-if (fails) process.exit(1);
+/* Dialogs: Enter presses the focused button, not always the main one (U1). */
+(async () => {
+  const key = (k: string, shift = false) => window.dispatchEvent(new KeyboardEvent("keydown", { key: k, shiftKey: shift, bubbles: true }));
+  const buttons = () => [...document.querySelectorAll<HTMLButtonElement>(".modal button")];
+  const ask = () => modal("Save as plain CSV?", "…", [{ label: "Cancel", value: "cancel" }, { label: "Save CSV", value: "csv", primary: true }]);
+
+  let p = ask();
+  key("Enter");
+  eq(await p, "csv", "Enter with the main button focused presses it");
+
+  p = ask();
+  buttons()[0].focus();
+  key("Enter");
+  eq(await p, "cancel", "Enter with Cancel focused presses Cancel");
+
+  p = ask();
+  const box = document.querySelector(".modal")!;
+  eq([box.getAttribute("aria-modal"), !!document.getElementById(box.getAttribute("aria-labelledby") ?? "")], ["true", true], "the dialog is marked modal and labelled by its title");
+  key("Escape");
+  eq(await p, null, "Escape cancels");
+
+  done("INPUT");
+})();

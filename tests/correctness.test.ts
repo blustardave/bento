@@ -2,12 +2,8 @@
 import { Doc } from "../src/doc";
 import { applyNumFmt } from "../src/format";
 import { shortenNumber } from "../src/fcore";
+import { eq, done } from "./assert";
 
-let fails = 0;
-function eq(a: unknown, b: unknown, msg: string) {
-  const ja = JSON.stringify(a), jb = JSON.stringify(b);
-  if (ja !== jb) { fails++; console.log(`FAIL ${msg}\n  got ${ja}\n  exp ${jb}`); }
-}
 
 const d = new Doc("t", null);
 d.load([["1234567.891234567"], ["0.1"], ["0.2"]]);
@@ -55,5 +51,4 @@ eq(applyNumFmt("1234.5", { k: "num", dp: 0, sep: true }), "1,235", "whole number
 eq(applyNumFmt("2026-11-28", { k: "date", date: "long" }), "28 Nov 2026", "long date");
 eq(applyNumFmt("46354", { k: "date", date: "dmy" }), "28/11/2026", "a date serial as a date");
 
-console.log(fails ? `${fails} CORRECTNESS FAILURE(S)` : "CORRECTNESS PASS");
-if (fails) process.exit(1);
+done("CORRECTNESS");

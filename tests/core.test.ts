@@ -6,12 +6,7 @@ import { parseNum, colName, colIndex } from "../src/util";
 import { applyNumFmt, parseDate, formatDate } from "../src/format";
 import { encodeBento, decodeBento } from "../src/bento";
 import { fillValues } from "../src/fill";
-
-let fails = 0;
-function eq(a: unknown, b: unknown, msg: string) {
-  const ja = JSON.stringify(a), jb = JSON.stringify(b);
-  if (ja !== jb) { fails++; console.log("FAIL", msg, "\n  got", ja, "\n  exp", jb); }
-}
+import { eq, ok, done } from "./assert";
 
 eq(parseSync('a,b,c\n1,"x,y",3\n', ","), [["a","b","c"],["1","x,y","3"]], "basic");
 eq(parseSync('"he said ""hi""",2\r\n"multi\nline",x', ","), [['he said "hi"',"2"],["multi\nline","x"]], "quotes");
@@ -63,9 +58,9 @@ eq(doc.raw(1,2), "=A2*2", "undo both");
 eq(doc.dirty, true, "dirty");
 doc.undo();
 eq(doc.dirty, false, "clean after full undo");
+doc.redo();
 doc.setFilter(1, new Set(["a"]));
 eq(Array.from(doc.view!), [0,1,3], "filter");
-doc.redo();
 eq(doc.toText(false), "h1,h2,\r\n2,b,=A2*2\r\n1,a,\r\n10,c,\r\n", "toText keeps ragged as rectangle");
 
 // Number formats
@@ -138,7 +133,7 @@ eq(fillValues(["a","b"], 3, false), ["a","b","a"], "text repeats");
 eq(fillValues(["a","b"], 3, true), ["b","a","b"], "text repeats backwards");
 eq(fillValues(["1","x"], 3, false), ["1","x","1"], "mixed repeats");
 
-(async () => {
+const bentoChecks = (async () => {
   // Two sheets in one file.
   const extra = new Doc("f", null, fd.book);
   extra.sheetName = "Totals";
@@ -150,7 +145,6 @@ eq(fillValues(["1","x"], 3, false), ["1","x","1"], "mixed repeats");
   await decodeBento(bytes, back.book, (name) => { const d = new Doc("g", null, back.book); d.sheetName = name; return d; });
   eq([back.book.sheets.length, back.book.sheets[1].sheetName, back.book.sheets[1].raw(1, 0), back.book.current], [2, "Totals", "42", 1], "multi-sheet round trip");
   eq([back.rows.length, back.style(1,0).color, back.style(2,0).b], [4, "@red", undefined], "bento round trip");
-    if (fails) process.exit(1);
 })();
 
 // Big parse timing
@@ -162,7 +156,18 @@ const t0 = performance.now();
 const p = new CsvParser(big, ",");
 while (!p.step(50)) {}
 console.log(`1M rows parsed in ${(performance.now()-t0).toFixed(0)}ms, rows=${p.rows.length}`);
+eq(p.rows.length, 1_000_001, "1M rows: every row parsed");
+eq(p.rows[1], ["0", "name 0", "0.00", "2024-01-1", "note, with comma"], "1M rows: first data row");
+eq(p.rows[1_000_000], ["999999", "name 999999", "1499998.50", "2024-01-8", "note, with comma"], "1M rows: last data row");
 const bd = new Doc("big", null); bd.load(p.rows);
 const t1 = performance.now(); bd.sortBy(2, true); console.log(`sorted in ${(performance.now()-t1).toFixed(0)}ms`);
+let sorted = true;
+for (let r = 2; r < bd.rows.length; r++) if (Number(bd.rows[r][2]) > Number(bd.rows[r-1][2])) { sorted = false; break; }
+ok(sorted, "1M rows: descending sort is in order");
+eq([bd.rows[0][0], bd.rows[1][0], bd.rows[bd.rows.length-1][0]], ["id", "999999", "0"], "1M rows: header stays, ends swap");
 const t2 = performance.now(); const txt = bd.toText(false); console.log(`serialized ${txt.length} chars in ${(performance.now()-t2).toFixed(0)}ms`);
-console.log(fails ? `${fails} FAILED` : "ALL PASS");
+const lines = txt.split(/\r?\n/).filter((l) => l !== "");
+eq(lines.length, 1_000_001, "1M rows: every row serialized");
+eq(lines[1], '999999,name 999999,1499998.50,2024-01-8,"note, with comma"', "1M rows: quoted field survives serializing");
+
+bentoChecks.then(() => done("CORE"));

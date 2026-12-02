@@ -16,6 +16,8 @@ export const CHART_TYPES: { type: ChartType; label: string }[] = [
 ];
 
 const MAX_POINTS = 1000;
+/** Columns a chart reads (each one is a series); more can't be told apart anyway. */
+const MAX_SERIES = 50;
 const COLORS = 6;
 
 /** "A1:C10" (or "A1") → a rectangle in data coordinates. */
@@ -67,10 +69,11 @@ export function chartData(doc: Doc, range: string): ChartData | null {
   const rect = parseRange(range);
   if (!rect) return null;
   const r1 = Math.min(rect.r1, rect.r0 + MAX_POINTS);
+  const c1 = Math.min(rect.c1, rect.c0 + MAX_SERIES);
   const text = (r: number, c: number) => doc.display(r, c).trim();
   const isText = (r: number, c: number) => text(r, c) !== "" && numberAt(doc, r, c) === null;
 
-  const cols = rect.c1 - rect.c0 + 1, rows = r1 - rect.r0 + 1;
+  const cols = c1 - rect.c0 + 1, rows = r1 - rect.r0 + 1;
   let labelCol = false;
   if (cols > 1) for (let r = rect.r0 + 1; r <= r1 && !labelCol; r++) if (isText(r, rect.c0)) labelCol = true;
   const vc0 = rect.c0 + (labelCol ? 1 : 0);
@@ -78,7 +81,7 @@ export function chartData(doc: Doc, range: string): ChartData | null {
   if (rows > 1) {
     headerRow = true;
     let any = false;
-    for (let c = vc0; c <= rect.c1; c++) {
+    for (let c = vc0; c <= c1; c++) {
       if (text(rect.r0, c) === "") continue;
       any = true;
       if (!isText(rect.r0, c)) headerRow = false;
@@ -89,7 +92,7 @@ export function chartData(doc: Doc, range: string): ChartData | null {
   const categories: string[] = [];
   for (let r = dr0; r <= r1; r++) categories.push(labelCol ? text(r, rect.c0) : String(r - dr0 + 1));
   const series: Series[] = [];
-  for (let c = vc0; c <= rect.c1; c++) {
+  for (let c = vc0; c <= c1; c++) {
     const values: (number | null)[] = [];
     let any = false;
     for (let r = dr0; r <= r1; r++) { const n = numberAt(doc, r, c); values.push(n); if (n !== null) any = true; }

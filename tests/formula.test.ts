@@ -1,10 +1,6 @@
 import { Doc, Book } from "../src/doc";
+import { eq, done } from "./assert";
 
-let fails = 0;
-function eq(a: unknown, b: unknown, msg: string) {
-  const ja = JSON.stringify(a), jb = JSON.stringify(b);
-  if (ja !== jb) { fails++; console.log(`FAIL ${msg}\n  got ${ja}\n  exp ${jb}`); }
-}
 
 const book = new Book("t", null);
 const s1 = new Doc("t", null, book); book.sheets.push(s1); s1.sheetName = "Sheet1";
@@ -219,5 +215,4 @@ eq(book.names.get("QTY")!.ref, "'Fruit stall'!$B$2:$B$5", "rename sheet rewrites
   eq([d.style(2, 1).b, d.rowHeight(2), d.raw(2, 0)], [true, 40, ""], "insert row below takes formatting and height");
 }
 
-console.log(fails ? `${fails} FAILED` : "FORMULAS PASS");
-if (fails) process.exitCode = 1;
+done("FORMULAS");

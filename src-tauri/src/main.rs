@@ -2,9 +2,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod access;
+mod files;
 
-use access::Access;
-use std::io::Write;
+use access::{normalize, Access};
+use files::{file_args, percent_decode};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::ipc::{InvokeBody, Request, Response};
@@ -17,15 +18,17 @@ const NOT_ALLOWED: &str = "Bento isn't allowed to use that file — open or save
 
 type AccessState = Mutex<Access>;
 
-fn check(state: &AccessState, path: &Path) -> Result<(), String> {
-    if state.lock().unwrap().allowed(path) { Ok(()) } else { Err(NOT_ALLOWED.into()) }
+/// The path to use for a file the page asked for, or an error if it may not.
+/// Always use the returned path: it's the one that was checked.
+fn check(state: &AccessState, path: &Path) -> Result<PathBuf, String> {
+    state.lock().unwrap().resolve(path).ok_or_else(|| NOT_ALLOWED.into())
 }
 
 /// Read a file and hand the raw bytes to the UI (decoding happens there).
 #[tauri::command]
 fn read_file(state: tauri::State<'_, AccessState>, path: String) -> Result<Response, String> {
-    check(&state, Path::new(&path))?;
-    std::fs::read(&path)
+    let real = check(&state, Path::new(&path))?;
+    std::fs::read(&real)
         .map(Response::new)
         .map_err(|e| format!("Couldn't open {}: {}", path, e))
 }
@@ -42,34 +45,11 @@ fn write_file(state: tauri::State<'_, AccessState>, request: Request<'_>) -> Res
         .and_then(|v| v.to_str().ok())
         .ok_or("Missing file path")?;
     let path = percent_decode(raw)?;
-    check(&state, Path::new(&path))?;
+    let real = check(&state, Path::new(&path))?;
     let InvokeBody::Raw(bytes) = request.body() else {
         return Err("Expected file contents".into());
     };
-    let tmp = format!("{}.bento-tmp", path);
-    let result = (|| -> std::io::Result<()> {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
-        // Keep the original file's permissions (e.g. read-only for others).
-        if let Ok(meta) = std::fs::metadata(&path) {
-            let _ = std::fs::set_permissions(&tmp, meta.permissions());
-        }
-        std::fs::rename(&tmp, &path)?;
-        // Make the rename itself durable on systems that need it.
-        #[cfg(unix)]
-        if let Some(dir) = Path::new(&path).parent() {
-            if let Ok(d) = std::fs::File::open(dir) {
-                let _ = d.sync_all();
-            }
-        }
-        Ok(())
-    })();
-    result.map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("Couldn't save {}: {}", path, e)
-    })
+    files::atomic_write(&real, bytes).map_err(|e| format!("Couldn't save {}: {}", path, e))
 }
 
 /// Bento's private folder for crash-recovery copies (created if missing).
@@ -104,10 +84,14 @@ fn list_recovery(app: tauri::AppHandle) -> Result<Vec<String>, String> {
 /// recovery folder can be deleted.
 #[tauri::command]
 fn remove_file(state: tauri::State<'_, AccessState>, path: String) -> Result<(), String> {
-    if !state.lock().unwrap().in_recovery(Path::new(&path)) {
-        return Err(NOT_ALLOWED.into());
-    }
-    match std::fs::remove_file(&path) {
+    let real = {
+        let a = state.lock().unwrap();
+        match normalize(Path::new(&path)) {
+            Some(n) if a.in_recovery(&n) => n,
+            _ => return Err(NOT_ALLOWED.into()),
+        }
+    };
+    match std::fs::remove_file(&real) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e.to_string()),
@@ -208,16 +192,6 @@ fn forget_recent(app: tauri::AppHandle, state: tauri::State<'_, AccessState>, pa
     let mut a = state.lock().unwrap();
     a.forget_recent(Path::new(&path));
     save_recent(&app, &a);
-}
-
-/// One-time move of an older version's recent list (kept in the page) into ours.
-#[tauri::command]
-fn import_recent(app: tauri::AppHandle, state: tauri::State<'_, AccessState>, paths: Vec<String>) -> Vec<String> {
-    let mut a = state.lock().unwrap();
-    if a.import_recent(&paths) {
-        save_recent(&app, &a);
-    }
-    a.recent()
 }
 
 /// Restart after an update has been installed (on Windows the installer
@@ -381,37 +355,6 @@ fn mac_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
     Menu::with_items(app, &[&bento, &edit, &window])
 }
 
-/// The files in an argument list (skipping the program and any flags).
-/// Relative paths are taken relative to `cwd` (the launching process's
-/// folder when a second copy hands its arguments over).
-fn file_args(argv: Vec<String>, cwd: Option<&str>) -> Vec<String> {
-    argv.into_iter()
-        .skip(1)
-        .filter(|a| !a.starts_with('-'))
-        .map(|a| match cwd {
-            Some(dir) if Path::new(&a).is_relative() => Path::new(dir).join(&a).to_string_lossy().into_owned(),
-            _ => a,
-        })
-        .collect()
-}
-
-fn percent_decode(s: &str) -> Result<String, String> {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).map_err(|e| e.to_string())?;
-            out.push(u8::from_str_radix(hex, 16).map_err(|e| e.to_string())?);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).map_err(|e| e.to_string())
-}
-
 fn main() {
     let builder = tauri::Builder::default().manage(Launch::default());
     #[cfg(target_os = "macos")]
@@ -497,7 +440,6 @@ fn main() {
             recent_files,
             note_recent,
             forget_recent,
-            import_recent,
             restart_app
         ])
         .build(tauri::generate_context!())

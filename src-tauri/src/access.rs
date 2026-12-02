@@ -42,13 +42,11 @@ pub struct Access {
     /// Most recent first, as the user would see them.
     recent: Vec<String>,
     recovery: Option<PathBuf>,
-    /// The one-time import of an older version's recent list is still open.
-    can_import: bool,
 }
 
 impl Access {
     pub fn new(recovery: Option<PathBuf>, recent: Option<Vec<String>>) -> Self {
-        let mut a = Access { recovery: recovery.and_then(|r| normalize(&r)), can_import: recent.is_none(), ..Default::default() };
+        let mut a = Access { recovery: recovery.and_then(|r| normalize(&r)), ..Default::default() };
         for p in recent.unwrap_or_default().into_iter().take(MAX_RECENT) {
             if let Some(n) = normalize(Path::new(&p)) {
                 a.granted.insert(key(&n));
@@ -71,8 +69,17 @@ impl Access {
         n.parent().map(|parent| key(parent) == key(dir)).unwrap_or(false) && n.file_name().is_some()
     }
 
+    #[cfg(test)]
     pub fn allowed(&self, p: &Path) -> bool {
-        self.in_recovery(p) || normalize(p).map(|n| self.granted.contains(&key(&n))).unwrap_or(false)
+        self.resolve(p).is_some()
+    }
+
+    /// The tidied path to actually use, if the page may use this file. File
+    /// operations must use this, not the path as given: the check is made on
+    /// the tidied path, and `a/link/../b` on disk can lead somewhere else.
+    pub fn resolve(&self, p: &Path) -> Option<PathBuf> {
+        let n = normalize(p)?;
+        (self.in_recovery(&n) || self.granted.contains(&key(&n))).then_some(n)
     }
 
     pub fn recent(&self) -> Vec<String> {
@@ -98,26 +105,6 @@ impl Access {
             self.recent.retain(|x| key(Path::new(x)) != k);
         }
     }
-
-    /// Bring over the recent list an older Bento kept in the page. Allowed once,
-    /// only when there's no list of our own yet, and only for existing sheet files.
-    pub fn import_recent(&mut self, list: &[String]) -> bool {
-        if !self.can_import {
-            return false;
-        }
-        self.can_import = false;
-        for p in list.iter().take(8).rev() {
-            let path = Path::new(p);
-            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-            if !matches!(ext.as_str(), "bento" | "csv" | "tsv" | "txt" | "tab") || !path.is_file() {
-                continue;
-            }
-            if self.grant(path).is_some() {
-                self.note_recent(path);
-            }
-        }
-        true
-    }
 }
 
 #[cfg(test)]
@@ -142,6 +129,26 @@ mod tests {
         assert!(!a.allowed(&d.join("other.csv")));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn file_operations_use_the_checked_path_not_the_one_given() {
+        // A/link points elsewhere. "A/link/../data.csv" tidies to A/data.csv (which
+        // the user chose), but on disk it would go through the link: the path to
+        // use must be the tidied one.
+        let d = tmp().join("resolve");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("A")).unwrap();
+        std::fs::create_dir_all(d.join("elsewhere").join("deep")).unwrap();
+        std::os::unix::fs::symlink(d.join("elsewhere").join("deep"), d.join("A").join("link")).unwrap();
+        let mut a = Access::new(None, Some(vec![]));
+        a.grant(&d.join("A").join("data.csv"));
+        let asked = d.join("A").join("link").join("..").join("data.csv");
+        let real = a.resolve(&asked).expect("allowed");
+        assert_eq!(real, normalize(&d.join("A").join("data.csv")).unwrap());
+        assert!(!real.to_string_lossy().contains("link"));
+        assert!(a.resolve(&d.join("elsewhere").join("data.csv")).is_none());
+    }
+
     #[test]
     fn recovery_folder_but_nothing_outside_it() {
         let d = tmp();
@@ -163,21 +170,5 @@ mod tests {
         // A saved recent list is trusted on the next run.
         let b = Access::new(None, Some(a.recent()));
         assert!(b.allowed(&d.join("x.csv")));
-    }
-
-    #[test]
-    fn import_happens_once_and_only_for_real_sheet_files() {
-        let d = tmp();
-        let real = d.join("real.csv");
-        std::fs::write(&real, "a,b").unwrap();
-        let mut a = Access::new(None, None);
-        let list = vec![real.to_string_lossy().into_owned(), d.join("missing.csv").to_string_lossy().into_owned(), "C:\\Windows\\win.ini".into()];
-        assert!(a.import_recent(&list));
-        assert!(a.allowed(&real));
-        assert!(!a.allowed(&d.join("missing.csv")));
-        assert!(!a.import_recent(&list), "second import refused");
-        // With a list already saved, no import at all.
-        let mut b = Access::new(None, Some(vec![]));
-        assert!(!b.import_recent(&list));
     }
 }

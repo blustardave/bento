@@ -64,14 +64,9 @@ const localRecent = (): string[] => { try { return JSON.parse(localStorage.getIt
 export async function recentFiles(): Promise<string[]> {
   if (!isTauri) return localRecent();
   const { invoke } = await import("@tauri-apps/api/core");
-  let list = await invoke<string[]>("recent_files");
-  // First run after updating: bring the old list (kept in the page) across once.
-  const old = localRecent();
-  if (old.length) {
-    list = await invoke<string[]>("import_recent", { paths: old });
-    localStorage.removeItem(RECENT_KEY);
-  }
-  return list;
+  // Very old versions kept the list in the page: it isn't trusted any more.
+  localStorage.removeItem(RECENT_KEY);
+  return invoke<string[]>("recent_files");
 }
 
 export async function noteRecent(path: string): Promise<void> {

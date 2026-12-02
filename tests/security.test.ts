@@ -1,11 +1,12 @@
 /* A crafted .bento file must not be able to get markup into the page. */
 import { Book, Doc } from "../src/doc";
-import { decodeBento } from "../src/bento";
+import { decodeBento, gunzip } from "../src/bento";
+import { chartData } from "../src/chart";
 import { resolveColor } from "../src/format";
 import { chartSvg } from "../src/chart";
+import { ok, eq, done } from "./assert";
+import { riskyPattern } from "../src/library";
 
-let fails = 0;
-function ok(cond: boolean, msg: string) { if (!cond) { fails++; console.log("FAIL", msg); } }
 
 const evil = '"><img src=x onerror="alert(1)">';
 
@@ -64,6 +65,53 @@ async function gz(obj: unknown): Promise<Uint8Array> {
   const svg = chartSvg("column", null, evil as unknown as number, evil as unknown as number, evil);
   ok(!svg.includes("<img") && !svg.includes("onerror=\""), "chart SVG never carries raw input");
 
-  console.log(fails ? `${fails} SECURITY FAILURE(S)` : "SECURITY PASS");
-  if (fails) process.exit(1);
+  /* Formulas in an opened file can't freeze or crash the app (S1). */
+  {
+    const d = new Doc("f", null);
+    const timed = (f: string) => {
+      d.load([[f]]);
+      const t = performance.now();
+      const v = d.display(0, 0);
+      return { v, ms: performance.now() - t };
+    };
+    const evilRegex = timed('=REGEXTEST(REPT("a",30)&"!","^(a+)+$")');
+    eq(evilRegex.v, "#VALUE!", "a catastrophic regex is refused");
+    ok(evilRegex.ms < 200, `…straight away (${evilRegex.ms.toFixed(0)} ms)`);
+    eq(timed('=REGEXTEST("2024-01-05","^\\d{4}-\\d{2}-\\d{2}$")').v, "TRUE", "an ordinary regex still works");
+    eq(timed('=REGEXEXTRACT("a1 b22 c333","\\d+",1)').v, "1", "regex extract still works");
+    eq([riskyPattern("(a+)+"), riskyPattern("(a|aa)*"), riskyPattern("(\\w+\\s?)*$"), riskyPattern("((ab)*)+"), riskyPattern("(x+){2,}")], [true, true, true, true, true], "nested repetition is spotted");
+    eq([riskyPattern("^\\d+(\\.\\d+)?$"), riskyPattern("(abc)+"), riskyPattern("[a-z]+@[a-z]+\\.com"), riskyPattern("(\\d{3})-(\\d{4})"), riskyPattern("(a+)?")], [false, false, false, false, false], "ordinary patterns are allowed");
+
+    const huge = timed("=RANDARRAY(100000,100000)");
+    eq(huge.v, "#NUM!", "a 10-billion-cell RANDARRAY is refused instead of running out of memory");
+    eq(timed("=MAKEARRAY(100000,100000,LAMBDA(r,c,r))").v, "#NUM!", "so is a huge MAKEARRAY");
+    eq(timed("=ROWS(RANDARRAY(1000,1000))").v, "1000", "a million cells is still fine");
+    eq(timed('=REPT("ab",100000)').v, "#VALUE!", "REPT can't build text past 32,767 characters");
+    eq(timed('=LEN(REPT("ab",16000))').v, "32000", "REPT up to the limit still works");
+
+    const bomb = timed("=LET(f,LAMBDA(f,n,IF(n=0,1,f(f,n-1)+f(f,n-1))),f(f,40))");
+    eq(bomb.v, "#NUM!", "exponential LAMBDA recursion stops with #NUM!");
+    ok(bomb.ms < 15000, `…in bounded time (${bomb.ms.toFixed(0)} ms)`);
+    eq(timed("=LET(f,LAMBDA(f,n,IF(n=0,1,f(f,n-1)+f(f,n-1))),f(f,10))").v, "1024", "the same recursion on a small input still works");
+  }
+
+  /* A tiny file that unpacks to something huge is refused, not unpacked (S3). */
+  {
+    const big = await gz({ format: "bento", version: 2, sheets: [{ rows: [["x".repeat(2_000_000)]] }] });
+    ok(big.length < 20_000, `the test file is small (${big.length} bytes)`);
+    let refused = false;
+    try { await gunzip(big, 1_000_000); } catch { refused = true; }
+    ok(refused, "unpacking stops at the limit");
+    eq((await gunzip(big)).length > 2_000_000, true, "under the real limit it unpacks fine");
+  }
+
+  /* A chart over thousands of columns reads at most 50 series (S3). */
+  {
+    const d = new Doc("c", null);
+    d.load([Array.from({ length: 3000 }, (_, c) => "h" + c), Array.from({ length: 3000 }, (_, c) => String(c))]);
+    const data = chartData(d, "A1:DDD2");
+    ok(!!data && data.series.length <= 51, `series are capped (${data?.series.length})`);
+  }
+
+  done("SECURITY");
 })();

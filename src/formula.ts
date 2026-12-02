@@ -5,12 +5,12 @@
  * ------------------------------------------------------------------ */
 import {
   Any, ArrV, ERR, Env, FErr, LamV, Node, RefV, Val, EngineLike,
-  at, dims, formatNumber, isArr, isErr, isLam, isMulti, isOmit, isRef, literal, lookupEnv, parse, rewriteRefs,
+  at, dims, formatNumber, isArr, isErr, isFormulaText, isLam, isMulti, isOmit, isRef, literal, lookupEnv, parse, rewriteRefs,
   scalar, toArr, toNum, toStr, compareOp, COMPARE_OPS, OMIT, dateOf, sheetPrefix, tokenize,
 } from "./fcore";
 import type { Ctx } from "./functions";
 import { FUNCS } from "./library";
-import { colName, pushAll } from "./util";
+import { MAX_COLS, colName, pushAll } from "./util";
 
 export { FErr, formatNumber };
 export type { Val };
@@ -34,7 +34,7 @@ export interface Host {
 export interface Rect { r: number; c: number; h: number; w: number }
 export interface RefInfo { sheet?: string; r1: number; c1: number; r2: number; c2: number; s: number; e: number }
 
-const KEY = 65536;
+const KEY = MAX_COLS;
 const MAX_SPILL = 2_000_000;
 
 /**
@@ -47,6 +47,14 @@ const MAX_SPILL = 2_000_000;
  */
 const DEPTH_LIMIT = 120;
 const depth = { n: 0 };
+/**
+ * LAMBDA calls one formula cell may make. A runaway recursive LAMBDA in an
+ * opened file would otherwise freeze the app (formulas run on its only
+ * thread); past this the cell shows #NUM!. Each cell gets its own allowance,
+ * so a cell it reads isn't blamed for the one reading it.
+ */
+const LAMBDA_BUDGET = 2_000_000;
+const budget = { left: LAMBDA_BUDGET };
 
 /** Thrown (internally) when a chain of cells gets too deep: "work this one out first". */
 class TooDeep {
@@ -200,6 +208,8 @@ export class Engine implements EngineLike {
     if (depth.n >= DEPTH_LIMIT) throw new TooDeep(this, r, c);
     this.active.add(key);
     depth.n++;
+    const outerBudget = budget.left;
+    budget.left = LAMBDA_BUDGET;
     let v: Val | ArrV;
     try {
       const ast = this.compile(raw);
@@ -211,6 +221,7 @@ export class Engine implements EngineLike {
     } finally {
       this.active.delete(key);
       depth.n--;
+      budget.left = outerBudget;
     }
     this.results.set(key, v);
     // A formula that wasn't expected to give an array did: it can spill after all.
@@ -412,6 +423,7 @@ export class Engine implements EngineLike {
 
   private callLambda(l: LamV, args: Any[], r: number, c: number): Any {
     if (args.length > l.params.length) return ERR.value;
+    if (--budget.left < 0) throw ERR.num; // ends the whole cell, not just this call
     const env: Env = { vars: new Map(), parent: l.env };
     l.params.forEach((p, i) => env.vars.set(p, i < args.length ? args[i] : OMIT));
     return this.ev(l.body, env, r, c);
@@ -835,6 +847,40 @@ export function offsetFormula(src: string, dr: number, dc: number): string {
   });
 }
 
+/**
+ * Rewrite references after a block of cells was moved (cut and paste, or
+ * drag): a reference into `from` moves by (dr, dc), $ or not, as in Excel.
+ * A range follows only if it lies entirely inside the block; whole-column and
+ * whole-row references stay put.
+ */
+export function moveRefsFormula(src: string, from: { r0: number; c0: number; r1: number; c1: number }, dr: number, dc: number, scope: Scope = LOCAL): string {
+  if (!isFormulaText(src) || (dr === 0 && dc === 0)) return src;
+  let toks: ReturnType<typeof tokenize>;
+  try { toks = tokenize(src.slice(1)); } catch { return src; }
+  const body = src.slice(1);
+  const inside = (r: number, c: number) => r >= from.r0 && r <= from.r1 && c >= from.c0 && c <= from.c1;
+  type CellTok = { r: number; c: number; ra: boolean; ca: boolean; s: number; e: number; sh?: string; shs?: number };
+  const text = (t: CellTok, prefix: string) => prefix + (t.ca ? "$" : "") + colName(t.c + dc) + (t.ra ? "$" : "") + (t.r + dr + 1);
+  const prefixOf = (t: CellTok) => (t.shs !== undefined ? body.slice(t.shs, body.indexOf("!", t.shs) + 1) : "");
+  let out = "", last = 0;
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i];
+    if (t.t !== "ref" || !applies(t.sh, scope)) continue;
+    const colon = toks[i + 1], b = toks[i + 2];
+    // A1:B5 is two references joined by ":".
+    if (colon?.t === "op" && colon.v === ":" && b?.t === "ref" && b.sh === undefined) {
+      if (inside(t.r, t.c) && inside(b.r, b.c)) {
+        out += body.slice(last, t.s) + text(t, prefixOf(t)) + ":" + text(b, "");
+        last = b.e;
+      }
+      i += 2;
+      continue;
+    }
+    if (inside(t.r, t.c)) { out += body.slice(last, t.s) + text(t, prefixOf(t)); last = t.e; }
+  }
+  return last ? "=" + out + body.slice(last) : src;
+}
+
 /** Point references at a renamed sheet. */
 export function renameSheetInFormula(src: string, from: string, to: string): string {
   const same = (x?: string) => !!x && x.toLowerCase() === from.toLowerCase();
@@ -852,7 +898,7 @@ export function renameSheetInFormula(src: string, from: string, to: string): str
 
 /** Replace a defined name used in a formula (not functions or text that happen to match). */
 export function renameNameInFormula(src: string, from: string, to: string): string {
-  if (!src.startsWith("=")) return src;
+  if (!isFormulaText(src)) return src;
   let toks;
   try { toks = tokenize(src.slice(1)); } catch { return src; }
   const body = src.slice(1);

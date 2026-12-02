@@ -1,6 +1,7 @@
 import { Delimiter, LineEnding, serialize } from "./csv";
 import { Encoding } from "./encoding";
-import { Engine, offsetFormula, remapFormula, renameNameInFormula, renameSheetInFormula, shiftFormula } from "./formula";
+import { isErr } from "./fcore";
+import { Engine, moveRefsFormula, offsetFormula, remapFormula, renameNameInFormula, renameSheetInFormula, shiftFormula } from "./formula";
 import { Style, isEmptyStyle, styleKey, textSerial } from "./format";
 import { maxOf, parseNum, pushAll } from "./util";
 
@@ -21,6 +22,36 @@ export function allRects(s: Sel): Rect[] {
   return [selRect(s), ...(s.extra ?? [])];
 }
 
+/** What's left of `a` once `b` is taken out: up to four ranges (none if `b` covers it). */
+export function subtractRect(a: Rect, b: Rect): Rect[] {
+  if (b.r1 < a.r0 || b.r0 > a.r1 || b.c1 < a.c0 || b.c0 > a.c1) return [a];
+  const out: Rect[] = [];
+  if (b.r0 > a.r0) out.push({ r0: a.r0, r1: b.r0 - 1, c0: a.c0, c1: a.c1 }); // above
+  if (b.r1 < a.r1) out.push({ r0: b.r1 + 1, r1: a.r1, c0: a.c0, c1: a.c1 }); // below
+  const r0 = Math.max(a.r0, b.r0), r1 = Math.min(a.r1, b.r1);
+  if (b.c0 > a.c0) out.push({ r0, r1, c0: a.c0, c1: b.c0 - 1 }); // left
+  if (b.c1 < a.c1) out.push({ r0, r1, c0: b.c1 + 1, c1: a.c1 }); // right
+  return out;
+}
+
+/**
+ * A selection made of `rects`. The active cell stays where it was if it's
+ * still selected; otherwise it moves to the top-left of the last range.
+ * Null if nothing is left.
+ */
+export function selFromRects(rects: Rect[], ar: number, ac: number): Sel | null {
+  if (!rects.length) return null;
+  let i = rects.findIndex((q) => ar >= q.r0 && ar <= q.r1 && ac >= q.c0 && ac <= q.c1);
+  if (i < 0) { i = rects.length - 1; ar = rects[i].r0; ac = rects[i].c0; }
+  const m = rects[i];
+  if ((ar !== m.r0 && ar !== m.r1) || (ac !== m.c0 && ac !== m.c1)) { ar = m.r0; ac = m.c0; }
+  // The active cell is a corner of its range: the range runs to the opposite corner.
+  const sel: Sel = { ar, ac, fr: ar === m.r0 ? m.r1 : m.r0, fc: ac === m.c0 ? m.c1 : m.c0 };
+  const extra = rects.filter((_, k) => k !== i);
+  if (extra.length) sel.extra = extra;
+  return sel;
+}
+
 export function selRect(s: Sel): Rect {
   return {
     r0: Math.min(s.ar, s.fr), r1: Math.max(s.ar, s.fr),
@@ -35,6 +66,25 @@ interface Op {
   selBefore: Sel;
   selAfter?: Sel;
 }
+
+/**
+ * One step in a file's undo history. `doc` is the sheet it changed (shown
+ * again when it's undone or redone, with `selBefore`/`selAfter`); sheet-level
+ * steps (adding or moving sheets) say which sheet to show instead.
+ */
+export interface Step {
+  label: string;
+  run(): void;
+  undo(): void;
+  doc: Doc | null;
+  selBefore?: Sel;
+  selAfter?: Sel;
+  showOnUndo?: () => Doc | undefined;
+  showOnRedo?: () => Doc | undefined;
+}
+
+/** What undo/redo did: the sheet to show, and the selection to put back (if any). */
+export interface UndoResult { doc: Doc; sel: Sel | null }
 
 interface CellChange { r: number; c: number; before: string; after: string; doc?: Doc }
 
@@ -112,6 +162,12 @@ export class Doc {
   encoding: Encoding = "utf-8";
   bom = false;
   trailingNewline = true;
+  /**
+   * Rows that had fewer fields than the widest row in the opened file (or
+   * were blank lines). They're written back at their own length instead of
+   * being padded with delimiters. Edits that lengthen a row lengthen it here too.
+   */
+  shortRows = new WeakSet<string[]>();
 
   widths = new Map<number, number>();
   hidden = new Set<number>();
@@ -130,6 +186,12 @@ export class Doc {
   scrollX = 0;
   scrollY = 0;
   loading: number | null = null;
+  /**
+   * How a CSV saves cells holding formulas: as the formulas themselves (text
+   * starting with "=") or as their results. null: not decided yet (asked on
+   * save). A CSV whose own cells start with "=" keeps them, so opening and
+   * saving it changes nothing.
+   */
   saveFormulasAs: "values" | "formulas" | null = null;
   /** Where the file came from, so it can be re-read with other settings. */
 
@@ -157,10 +219,8 @@ export class Doc {
   measureRow: ((r: number) => number) | null = null;
 
   readonly engine: Engine;
-  private undoStack: Op[] = [];
-  private redoStack: Op[] = [];
-  private savedAt: Op | null = null;
-  private dirtyOverride = false;
+  /** Changed in a way that isn't an undo step (freeze panes, CSV settings). */
+  dirtyOverride = false;
   /** Bumped on every change, so views know to redraw. */
   version = 0;
 
@@ -203,7 +263,8 @@ export class Doc {
 
   /** Rows shown in the grid (includes spare empty rows when unfiltered). */
   displayRows(): number {
-    if (this.view) return this.view.length;
+    // Filtered or with hidden rows, the spare empty rows below the data still follow.
+    if (this.view) return this.view.length + Math.max(0, this.gridRows - this.rows.length);
     return Math.max(this.gridRows, this.rows.length);
   }
 
@@ -235,12 +296,13 @@ export class Doc {
     return this.widths.get(c) ?? DEFAULT_WIDTH;
   }
 
+  /** Unsaved changes in the file this sheet belongs to (undo history is per file). */
   get dirty(): boolean {
-    return this.dirtyOverride || this.top() !== this.savedAt;
+    return this.book.dirty;
   }
 
+  /** Called by Book.markSaved. */
   markSaved() {
-    this.savedAt = this.top();
     this.dirtyOverride = false;
     this.keepRows = this.rows.length;
     this.keepCols = this.cols;
@@ -252,12 +314,9 @@ export class Doc {
     this.version++;
   }
 
-  private top(): Op | null {
-    return this.undoStack.length ? this.undoStack[this.undoStack.length - 1] : null;
-  }
-
+  /** Does any cell hold a working formula? (Text like "=== Totals ===" doesn't count.) */
   hasFormulas(): boolean {
-    for (const row of this.rows) for (const v of row) if (v.charCodeAt(0) === 61) return true;
+    for (const row of this.rows) for (const v of row) if (v.charCodeAt(0) === 61 && !this.engine.isNotAFormula(v)) return true;
     return false;
   }
 
@@ -304,44 +363,44 @@ export class Doc {
     const namesChanged = !sameNames(nBefore, this.book.names);
     const nAfter = namesChanged ? new Map(this.book.names) : null;
     const setNames = (m: Map<string, { name: string; ref: string }>) => { this.book.names = new Map(m); this.book.recalcAll(); };
-    op.undo = () => { undo(); this.merges = mBefore.map((m) => ({ ...m })); [this.gridRows, this.gridCols] = gBefore; this.objects = cloneObjects(oBefore); if (namesChanged) setNames(nBefore); };
-    op.run = () => { run(); this.merges = mAfter.map((m) => ({ ...m })); [this.gridRows, this.gridCols] = gAfter; this.objects = cloneObjects(oAfter); if (nAfter) setNames(nAfter); };
-    this.undoStack.push(op);
-    if (this.undoStack.length > MAX_UNDO) {
-      const dropped = this.undoStack.shift();
-      if (dropped === this.savedAt) this.dirtyOverride = true;
-    }
-    this.redoStack = [];
+    this.book.record({
+      label: op.label,
+      doc: this,
+      selBefore: op.selBefore,
+      selAfter: op.selAfter,
+      undo: () => { undo(); this.merges = mBefore.map((m) => ({ ...m })); [this.gridRows, this.gridCols] = gBefore; this.objects = cloneObjects(oBefore); if (namesChanged) setNames(nBefore); this.afterStep(); },
+      run: () => { run(); this.merges = mAfter.map((m) => ({ ...m })); [this.gridRows, this.gridCols] = gAfter; this.objects = cloneObjects(oAfter); if (nAfter) setNames(nAfter); this.afterStep(); },
+    });
     this.changed();
   }
 
-  get canUndo() { return this.undoStack.length > 0; }
-  get canRedo() { return this.redoStack.length > 0; }
-
-  undo(): Sel | null {
-    const op = this.undoStack.pop();
-    if (!op) return null;
-    op.undo();
-    this.redoStack.push(op);
+  /** After a step on this sheet is undone or redone. */
+  private afterStep() {
     this.refreshView();
     this.changed();
-    return op.selBefore;
+  }
+
+  get canUndo() { return this.book.canUndo; }
+  get canRedo() { return this.book.canRedo; }
+
+  /** Undo the file's last step (whichever sheet it was on). The selection it restores, if any. */
+  undo(): Sel | null {
+    return this.book.undo()?.sel ?? null;
   }
 
   redo(): Sel | null {
-    const op = this.redoStack.pop();
-    if (!op) return null;
-    op.run();
-    this.undoStack.push(op);
-    this.refreshView();
-    this.changed();
-    return op.selAfter ?? op.selBefore;
+    return this.book.redo()?.sel ?? null;
   }
 
   /* ------------------------------ edits ------------------------------ */
 
   /** Set many cells' values and/or styles (data coordinates) as one undoable step. */
-  setCells(cells: CellSet[], label = "Edit", selAfter?: Sel) {
+  /**
+   * Change cells as one undo step. `moved`: these edits move a block of cells
+   * (cut and paste, or drag) from `from` by (dr, dc) in data rows, so
+   * formulas anywhere that point into the block follow it, in the same step.
+   */
+  setCells(cells: CellSet[], label = "Edit", selAfter?: Sel, moved?: { from: Rect; dr: number; dc: number }) {
     const changes: FullChange[] = [];
     for (const { r, c, v, style } of cells) {
       const ch: FullChange = { r, c };
@@ -353,23 +412,30 @@ export class Doc {
     if (!changes.length) return;
     const remeasure = () => this.remeasure(changes.filter((ch) =>
       ch.sa !== undefined || this.styleId(ch.r, ch.c) !== 0 || ch.va?.includes("\n") || ch.vb?.includes("\n")).map((ch) => ch.r));
+    const grown = this.growth();
+    let fx: CellChange[] = [];
     this.push({
       label,
       selBefore: { ...this.sel },
       selAfter,
       run: () => {
+        grown.begin();
         for (const ch of changes) {
           if (ch.va !== undefined) this.put(ch.r, ch.c, ch.va);
           if (ch.sa !== undefined) this.putStyle(ch.r, ch.c, ch.sa);
         }
+        grown.end();
+        if (moved) fx = this.moveRefs(moved.from, moved.dr, moved.dc);
         remeasure();
       },
       undo: () => {
+        if (fx.length) { this.restore(fx); fx = []; }
         for (let i = changes.length - 1; i >= 0; i--) {
           const ch = changes[i];
           if (ch.vb !== undefined) this.put(ch.r, ch.c, ch.vb);
           if (ch.sb !== undefined) this.putStyle(ch.r, ch.c, ch.sb);
         }
+        grown.shrink();
         remeasure();
       },
     });
@@ -554,6 +620,32 @@ export class Doc {
     return row ? this.manualHeights.get(row) : undefined;
   }
 
+  /**
+   * Rows a step adds at the end of the sheet (typing below the data, say).
+   * Formatting, heights and hidden flags are keyed by the row itself, so when
+   * the step is redone it must add back the very same rows, not new ones, or
+   * later steps (redone after it) would change rows that are no longer there.
+   * Call begin() and end() around the change in the step's run().
+   */
+  private growth() {
+    let start = -1;
+    let added: string[][] = [];
+    return {
+      begin: () => {
+        if (start < 0) { start = this.rows.length; return; }
+        // Redo: put back the rows added the first time, where they were.
+        if (this.rows.length < start) return;
+        for (let k = this.rows.length - start; k < added.length; k++) this.rows.push(added[k]);
+      },
+      end: () => { if (!added.length && this.rows.length > start) added = this.rows.slice(start); },
+      /** Undo: take the added rows away again, if they're still the last ones. */
+      shrink: () => {
+        if (start < 0 || !added.length || this.rows.length !== start + added.length) return;
+        if (added.every((row, k) => this.rows[start + k] === row)) this.rows = this.rows.slice(0, start);
+      },
+    };
+  }
+
   private putManual(row: string[], h: number | undefined) {
     const had = this.manualHeights.has(row);
     if (h === undefined) { if (had) { this.manualHeights.delete(row); this.manualCount--; } }
@@ -563,14 +655,21 @@ export class Doc {
   /** Set (or with null, clear) the height of some data rows, as one undo step. */
   setRowHeights(rows: number[], h: number | null, label = "Resize rows") {
     const last = maxOf(rows, -1);
-    while (this.rows.length <= last) this.rows.push(new Array(this.cols).fill(""));
-    const targets = rows.map((r) => this.rows[r]);
-    const before = targets.map((row) => this.manualHeights.get(row));
+    const grown = this.growth();
+    let targets: string[][] = [];
+    let before: (number | undefined)[] = [];
     this.push({
       label,
       selBefore: { ...this.sel },
-      run: () => { for (const row of targets) this.putManual(row, h ?? undefined); this.version++; },
-      undo: () => { targets.forEach((row, i) => this.putManual(row, before[i])); this.version++; },
+      run: () => {
+        grown.begin();
+        while (this.rows.length <= last) this.rows.push(new Array(this.cols).fill(""));
+        grown.end();
+        if (!targets.length) { targets = rows.map((r) => this.rows[r]); before = targets.map((row) => this.manualHeights.get(row)); }
+        for (const row of targets) this.putManual(row, h ?? undefined);
+        this.version++;
+      },
+      undo: () => { targets.forEach((row, i) => this.putManual(row, before[i])); grown.shrink(); this.version++; },
     });
   }
 
@@ -722,6 +821,27 @@ export class Doc {
     return out;
   }
 
+  /** Point references into a moved block at its new place, on every sheet and in names. */
+  private moveRefs(from: Rect, dr: number, dc: number): CellChange[] {
+    const out: CellChange[] = [];
+    const local = { local: true, sheet: this.sheetName };
+    this.rows.forEach((row, r) => {
+      for (let c = 0; c < row.length; c++) {
+        const v = row[c];
+        if (v.charCodeAt(0) !== 61) continue;
+        const nv = moveRefsFormula(v, from, dr, dc, local);
+        if (nv !== v) { out.push({ r, c, before: v, after: nv }); row[c] = nv; }
+      }
+    });
+    this.forOtherFormulas((doc, r, c, v) => {
+      const nv = moveRefsFormula(v, from, dr, dc, { local: false, sheet: this.sheetName });
+      if (nv !== v) { out.push({ r, c, before: v, after: nv, doc }); doc.rows[r][c] = nv; }
+    });
+    this.book.rewriteNames((ref) => moveRefsFormula("=" + ref, from, dr, dc, { local: false, sheet: this.sheetName }).slice(1));
+    this.engine.structureChanged();
+    return out;
+  }
+
   /** Visit formulas on the other sheets that mention a sheet name. */
   private forOtherFormulas(f: (doc: Doc, r: number, c: number, v: string) => void) {
     for (const doc of this.book.sheets) {
@@ -783,9 +903,11 @@ export class Doc {
       this.hidden = new Set([...this.hidden].map(map));
       this.filters = new Map([...this.filters].map(([k, v]) => [map(k), v]));
     } else {
-      while (this.rows.length < end) this.rows.push(new Array(this.cols).fill(""));
-      const block = this.rows.splice(from, n);
-      this.rows = [...this.rows.slice(0, to), ...block, ...this.rows.slice(to)];
+      // A new array: undo steps keep the old one, so it mustn't change under them.
+      const rows = this.rows.slice();
+      while (rows.length < end) rows.push(new Array(this.cols).fill(""));
+      const block = rows.splice(from, n);
+      this.rows = [...rows.slice(0, to), ...block, ...rows.slice(to)];
     }
     const local = { local: true, sheet: this.sheetName };
     for (const row of this.rows) for (let c = 0; c < row.length; c++) {
@@ -806,12 +928,21 @@ export class Doc {
   /** Record a move that has already been shown live (state is back at the start). */
   moveBlock(axis: "row" | "col", from: number, n: number, to: number, selAfter: Sel) {
     if (from === to) return;
+    const grown = this.growth();
     this.push({
       label: axis === "col" ? "Move columns" : "Move rows",
       selBefore: { ...this.sel },
       selAfter,
-      run: () => this.applyMove(axis, from, n, to),
-      undo: () => this.applyMove(axis, to, n, from),
+      run: () => {
+        // Moving rows past the end adds empty rows: the same ones each time it's redone.
+        if (axis === "row") {
+          grown.begin();
+          while (this.rows.length < Math.max(from, to) + n) this.rows.push(new Array(this.cols).fill(""));
+          grown.end();
+        }
+        this.applyMove(axis, from, n, to);
+      },
+      undo: () => { this.applyMove(axis, to, n, from); if (axis === "row") grown.shrink(); },
     });
   }
 
@@ -849,16 +980,29 @@ export class Doc {
     // the very same rows again.
     let fresh: string[][] | null = null;
     let padding: string[][] | null = null;
+    // Below the data with nothing to copy, the sheet just gets longer: no rows
+    // are added, so undo mustn't take any away.
+    let inserted: boolean | null = null; // decided on the first run, the same on redo
+    let oldGridRows = 0;
+    let oldMerges: Rect[] = [];
     this.push({
       label: "Insert rows",
       selBefore: { ...this.sel },
       run: () => {
         before = this.rows;
+        oldGridRows = this.gridRows;
+        oldMerges = this.merges;
         this.gridRows = Math.max(this.gridRows, this.rows.length) + n;
         const src = like !== undefined ? this.rows[like] : undefined;
         const srcStyle = src ? this.rowStyles.get(src) : undefined;
         const srcHeight = src ? this.manualHeights.get(src) : undefined;
-        if (at >= this.rows.length && !srcStyle && srcHeight === undefined && !fresh) { fx = []; return; } // below the data: the sheet just gets longer
+        inserted ??= !(at >= this.rows.length && !srcStyle && srcHeight === undefined);
+        if (!inserted) {
+          // Formulas pointing below here still move down with the rows.
+          fx = this.shiftFormulas("row", at, n);
+          this.merges = this.merges.map((m) => m.r0 >= at ? { ...m, r0: m.r0 + n, r1: m.r1 + n } : m);
+          return;
+        }
         if (at > this.rows.length) {
           padding ??= Array.from({ length: at - this.rows.length }, () => [] as string[]);
           this.rows = [...this.rows, ...padding];
@@ -878,7 +1022,13 @@ export class Doc {
         this.merges = this.merges.map((m) => m.r0 >= at ? { ...m, r0: m.r0 + n, r1: m.r1 + n } : m.r1 >= at ? { ...m, r1: m.r1 + n } : m);
         this.refreshView();
       },
-      undo: () => { this.restore(fx); if (this.rows !== before) { this.rows = before; this.keepRows -= n; } },
+      undo: () => {
+        this.restore(fx);
+        this.gridRows = oldGridRows;
+        this.merges = oldMerges;
+        if (inserted) { this.rows = before; this.keepRows -= n; this.recountHeights(); }
+        this.refreshView();
+      },
     });
   }
 
@@ -906,6 +1056,7 @@ export class Doc {
           return i - lo;
         });
         this.keepRows = Math.max(0, this.keepRows - idx.length);
+        this.recountHeights();
         // Shift formula refs one contiguous block at a time, from the bottom up.
         fx = [];
         let i = 0;
@@ -919,8 +1070,23 @@ export class Doc {
         }
         this.refreshView();
       },
-      undo: () => { this.restore(fx); this.rows = before; this.keepRows += idx.length; },
+      undo: () => { this.restore(fx); this.rows = before; this.keepRows += idx.length; this.recountHeights(); this.refreshView(); },
     });
+  }
+
+  /**
+   * Recount the rows with their own height (wrapped text, or set by hand)
+   * after rows were removed: the counts are kept per row, and while either is
+   * above zero the grid takes its slower path for rows of different heights.
+   */
+  private recountHeights() {
+    let tall = 0, manual = 0;
+    for (const row of this.rows) {
+      if (this.rowHeights.has(row)) tall++;
+      if (this.manualHeights.has(row)) manual++;
+    }
+    this.tallRows = tall;
+    this.manualCount = manual;
   }
 
   /** Insert n columns at `at`; with `like`, they take that column's formatting and width. */
@@ -1111,18 +1277,32 @@ export class Doc {
 
   /* ----------------------------- filters ----------------------------- */
 
+  /** Filter a column (hide rows holding these values), or with null/empty, stop filtering it. One undo step. */
   setFilter(col: number, hiddenValues: Set<string> | null) {
-    if (hiddenValues && hiddenValues.size) this.filters.set(col, hiddenValues);
-    else this.filters.delete(col);
-    this.refreshView();
-    this.markDirty(); // filters are saved in the file
+    const next = new Map(this.filters);
+    if (hiddenValues && hiddenValues.size) next.set(col, new Set(hiddenValues));
+    else next.delete(col);
+    this.changeFilters(next, hiddenValues?.size ? "Filter" : "Remove filter");
   }
 
   clearFilters() {
     if (!this.filters.size) return;
-    this.filters.clear();
-    this.refreshView();
-    this.markDirty();
+    this.changeFilters(new Map(), "Clear filters");
+  }
+
+  private changeFilters(next: Map<number, Set<string>>, label: string) {
+    const before = this.filters;
+    const same = before.size === next.size && [...next].every(([k, v]) => {
+      const b = before.get(k);
+      return !!b && b.size === v.size && [...v].every((x) => b.has(x));
+    });
+    if (same) return;
+    this.push({
+      label,
+      selBefore: { ...this.sel },
+      run: () => { this.filters = next; this.refreshView(); },
+      undo: () => { this.filters = before; this.refreshView(); },
+    });
   }
 
   refreshView() {
@@ -1155,14 +1335,30 @@ export class Doc {
       colCount--;
     }
     // Text that merely starts with "=" ("=== Totals ===", "=Notes") isn't a
-    // working formula: write it back as it was, not as #ERROR! / #NAME?.
+    // working formula, and an error isn't a result worth keeping: write
+    // either back as it was, not as #ERROR! / #NAME?.
     const get = asValues
       ? (r: number, c: number) => {
         const raw = this.raw(r, c);
-        return raw.charCodeAt(0) === 61 && this.engine.isNotAFormula(raw) ? raw : this.display(r, c);
+        if (raw.charCodeAt(0) !== 61) return this.display(r, c); // includes results spilled into empty cells
+        return this.engine.isNotAFormula(raw) || isErr(this.engine.value(r, c)) ? raw : this.display(r, c);
       }
       : (r: number, c: number) => this.raw(r, c);
-    return serialize(rowCount, colCount, get, fmt.delim ?? this.delim, fmt.eol ?? this.eol, this.trailingNewline);
+    const width = (r: number) => (this.shortRows.has(this.rows[r]) ? this.rows[r].length : colCount);
+    return serialize(rowCount, colCount, get, fmt.delim ?? this.delim, fmt.eol ?? this.eol, this.trailingNewline, width);
+  }
+
+  /** Call after loading a CSV: notes how the file was laid out, so saving it changes nothing else. */
+  csvLoaded() {
+    this.markShortRows();
+    // Cells that start with "=" in the file are kept as written, never replaced by results.
+    this.saveFormulasAs = this.rows.some((row) => row.some((v) => v.charCodeAt(0) === 61)) ? "formulas" : null;
+  }
+
+  /** Note which rows are shorter than the widest one. */
+  markShortRows() {
+    this.shortRows = new WeakSet();
+    for (const row of this.rows) if (row.length < this.cols) this.shortRows.add(row);
   }
 
   /** Load parsed rows (from a file). Not undoable. */
@@ -1174,6 +1370,7 @@ export class Doc {
     this.manualHeights = new WeakMap();
     this.manualCount = 0;
     this.hiddenRows = new Set();
+    this.shortRows = new WeakSet();
     this.styles = [NO_STYLE];
     this.styleIds = new Map([["{}", 0]]);
     this.merges = [];
@@ -1184,9 +1381,8 @@ export class Doc {
     this.gridCols = Math.max(26, cols);
     this.keepRows = rows.length;
     this.keepCols = cols;
-    this.undoStack = [];
-    this.redoStack = [];
-    this.savedAt = null;
+    // New contents: earlier steps on this sheet no longer apply.
+    this.book.forget(this);
     this.engine.structureChanged();
     this.changed();
   }
@@ -1242,35 +1438,190 @@ export class Book {
   source: import("./native").FileRef | null = null;
   sheets: Doc[] = [];
   current = 0;
-  /** Sheets added, removed, renamed or reordered since the last save. */
-  structureDirty = false;
   /** Defined names, by upper-case name: e.g. SALES → Sheet1!$B$2:$B$40. */
   names = new Map<string, { name: string; ref: string }>();
+
+  /* ------------------------------ undo history ------------------------------ */
+  // One history for the whole file: edits on one sheet can change formulas on
+  // others, so undoing them one sheet at a time could undo things out of order.
+
+  private undoStack: Step[] = [];
+  private redoStack: Step[] = [];
+  /** The step the file was last saved at (null: before any step). */
+  private savedAt: Step | null = null;
+  /** Changed in a way that isn't in the history (e.g. a recovered copy). */
+  private dirtyOverride = false;
+  /** Bumped on every step, undo and redo (part of `token`). */
+  private historyVersion = 0;
+  /** Steps made inside transaction(), to be recorded as one. */
+  private group: Step[] | null = null;
+
+  /** Add a step that has already been carried out. */
+  record(step: Step) {
+    this.historyVersion++;
+    if (this.group) { this.group.push(step); return; }
+    this.undoStack.push(step);
+    if (this.undoStack.length > MAX_UNDO) {
+      const dropped = this.undoStack.shift();
+      if (dropped === this.savedAt) this.dirtyOverride = true;
+    }
+    this.redoStack = [];
+  }
+
+  /** Run `fn`, recording every step it makes as one undo step. */
+  transaction(label: string, fn: () => void) {
+    if (this.group) { fn(); return; } // already in one
+    const group: Step[] = [];
+    this.group = group;
+    try { fn(); } finally { this.group = null; }
+    if (!group.length) return;
+    if (group.length === 1) { this.record(group[0]); return; }
+    const first = group[0], last = group[group.length - 1];
+    this.record({
+      label,
+      doc: first.doc,
+      selBefore: first.selBefore,
+      selAfter: last.selAfter ?? last.selBefore,
+      run: () => { for (const st of group) st.run(); },
+      undo: () => { for (let i = group.length - 1; i >= 0; i--) group[i].undo(); },
+    });
+  }
+
+  get canUndo() { return this.undoStack.length > 0; }
+  get canRedo() { return this.redoStack.length > 0; }
+  /** How many steps can be undone (for tests). */
+  get historyLength() { return this.undoStack.length; }
+
+  undo(): UndoResult | null {
+    const step = this.undoStack.pop();
+    if (!step) return null;
+    step.undo();
+    this.redoStack.push(step);
+    this.historyVersion++;
+    return this.shown(step.showOnUndo?.() ?? step.doc, step.doc ? step.selBefore ?? null : null);
+  }
+
+  redo(): UndoResult | null {
+    const step = this.redoStack.pop();
+    if (!step) return null;
+    step.run();
+    this.undoStack.push(step);
+    this.historyVersion++;
+    return this.shown(step.showOnRedo?.() ?? step.doc, step.doc ? step.selAfter ?? step.selBefore ?? null : null);
+  }
+
+  private shown(doc: Doc | null | undefined, sel: Sel | null): UndoResult {
+    const d = doc && this.sheets.includes(doc) ? doc : this.sheet ?? this.sheets[0];
+    return { doc: d, sel: d === doc ? sel : null };
+  }
+
+  /** A sheet's contents were replaced (loaded): drop the steps that changed it. */
+  forget(doc: Doc) {
+    const keep = (st: Step) => st.doc !== doc;
+    if (this.undoStack.every(keep) && this.redoStack.every(keep)) return;
+    const savedGone = this.savedAt !== null && !keep(this.savedAt);
+    this.undoStack = this.undoStack.filter(keep);
+    this.redoStack = this.redoStack.filter(keep);
+    if (savedGone) this.dirtyOverride = true;
+  }
 
   /** Rewrite every defined name's reference. */
   rewriteNames(f: (ref: string) => string) {
     for (const [k, v] of this.names) {
       const next = f(v.ref);
-      if (next !== v.ref) { this.names.set(k, { ...v, ref: next }); this.structureDirty = true; }
+      if (next !== v.ref) this.names.set(k, { ...v, ref: next });
     }
+  }
+
+  /* --------------------------- sheets (undoable) --------------------------- */
+
+  /** A file-level step: changes to the list of sheets, their names and tabs. */
+  private sheetStep(label: string, run: () => void, undo: () => void, show: { undo?: () => Doc | undefined; redo?: () => Doc | undefined } = {}) {
+    const after = () => { this.recalcAll(); };
+    run();
+    after();
+    this.record({ label, doc: null, run: () => { run(); after(); }, undo: () => { undo(); after(); }, showOnUndo: show.undo, showOnRedo: show.redo });
+  }
+
+  /** Add a sheet at `at` (it becomes the current sheet). */
+  addSheet(doc: Doc, at: number, label = "Add sheet") {
+    const shownBefore = this.sheet;
+    this.sheetStep(label,
+      () => { this.sheets.splice(at, 0, doc); this.current = at; },
+      () => { this.sheets.splice(this.sheets.indexOf(doc), 1); this.current = Math.max(0, this.sheets.indexOf(shownBefore)); },
+      { undo: () => shownBefore, redo: () => doc });
+  }
+
+  /** Delete a sheet (the file always keeps at least one). */
+  deleteSheet(doc: Doc) {
+    const i = this.sheets.indexOf(doc);
+    if (i < 0 || this.sheets.length < 2) return;
+    const shownBefore = this.sheet;
+    const next = () => this.sheets[Math.min(i, this.sheets.length - 1)];
+    this.sheetStep(`Delete "${doc.sheetName}"`,
+      () => {
+        this.sheets.splice(i, 1);
+        // The sheet on screen keeps its place in the file's idea of "current".
+        this.current = Math.max(0, this.sheets.indexOf(shownBefore === doc ? next() : shownBefore));
+      },
+      () => { this.sheets.splice(i, 0, doc); this.current = i; },
+      { undo: () => doc, redo: () => (shownBefore === doc ? next() : shownBefore) });
+  }
+
+  /** Move the sheet at `from` to `to`. */
+  moveSheet(from: number, to: number) {
+    if (from === to || from < 0 || to < 0 || from >= this.sheets.length || to >= this.sheets.length) return;
+    const doc = this.sheets[from];
+    const move = (a: number, b: number) => {
+      const shown = this.sheet;
+      this.sheets.splice(a, 1);
+      this.sheets.splice(b, 0, doc);
+      this.current = this.sheets.indexOf(shown);
+    };
+    this.sheetStep("Move sheet", () => move(from, to), () => move(to, from));
   }
 
   /** Rename a sheet, updating references to it everywhere. */
   renameSheet(doc: Doc, name: string) {
     const old = doc.sheetName;
     if (old === name) return;
-    for (const s of this.sheets) {
-      let touched = false;
-      for (const row of s.rows) for (let c = 0; c < row.length; c++) {
+    // The formulas it rewrites, by sheet and position, so undo can put them back.
+    const edits: { doc: Doc; r: number; c: number; was: string; now: string }[] = [];
+    for (const s of this.sheets) s.rows.forEach((row, r) => {
+      for (let c = 0; c < row.length; c++) {
         const v = row[c];
-        if (v.charCodeAt(0) === 61 && v.includes("!")) { const nv = renameSheetInFormula(v, old, name); if (nv !== v) { row[c] = nv; touched = true; } }
+        if (v.charCodeAt(0) === 61 && v.includes("!")) {
+          const nv = renameSheetInFormula(v, old, name);
+          if (nv !== v) edits.push({ doc: s, r, c, was: v, now: nv });
+        }
       }
-      if (touched) { s.engine.structureChanged(); s.version++; }
-    }
-    this.rewriteNames((ref) => renameSheetInFormula("=" + ref, old, name).slice(1));
-    doc.sheetName = name;
-    for (const s of this.sheets) s.engine.invalidate();
-    this.structureDirty = true;
+    });
+    const namesBefore = new Map(this.names);
+    let namesAfter: Map<string, { name: string; ref: string }> | null = null;
+    const apply = (forward: boolean) => {
+      for (const e of edits) e.doc.rows[e.r][e.c] = forward ? e.now : e.was;
+      for (const s of new Set(edits.map((e) => e.doc))) s.engine.structureChanged();
+      doc.sheetName = forward ? name : old;
+      if (forward) {
+        if (namesAfter) this.names = new Map(namesAfter);
+        else { this.rewriteNames((ref) => renameSheetInFormula("=" + ref, old, name).slice(1)); namesAfter = new Map(this.names); }
+      } else this.names = new Map(namesBefore);
+      for (const s of this.sheets) { s.engine.invalidate(); s.version++; }
+    };
+    this.sheetStep(`Rename "${old}"`, () => apply(true), () => apply(false), { undo: () => doc, redo: () => doc });
+  }
+
+  /** Tab colour (undefined: none). */
+  setTabColor(doc: Doc, color: string | undefined) {
+    const was = doc.tabColor;
+    if (was === color) return;
+    this.sheetStep("Tab colour", () => { doc.tabColor = color; doc.version++; }, () => { doc.tabColor = was; doc.version++; }, { undo: () => doc, redo: () => doc });
+  }
+
+  /** Protect a sheet from renaming and deleting (or stop protecting it). */
+  setProtected(doc: Doc, on: boolean) {
+    if (doc.protected === on) return;
+    this.sheetStep(on ? "Protect sheet" : "Unprotect sheet", () => { doc.protected = on; doc.version++; }, () => { doc.protected = !on; doc.version++; }, { undo: () => doc, redo: () => doc });
   }
 
   /** After a sheet is added or removed, or names change, formulas pointing at them change. */
@@ -1287,16 +1638,38 @@ export class Book {
 
   /** Changes whenever anything in the file changes (for AutoSave). */
   get token(): string {
-    return this.sheets.map((s) => `${s.sheetName}:${s.version}`).join("|") + `|${this.structureDirty}`;
+    return `${this.historyVersion}|` + this.sheets.map((s) => `${s.sheetName}:${s.version}`).join("|");
   }
 
+  /** Unsaved changes: the history has moved since the last save, or something outside it changed. */
   get dirty(): boolean {
-    return this.structureDirty || this.sheets.some((s) => s.dirty);
+    const top = this.undoStack.length ? this.undoStack[this.undoStack.length - 1] : null;
+    return this.dirtyOverride || top !== this.savedAt || this.sheets.some((s) => s.dirtyOverride);
+  }
+
+  /** Mark as changed without an undo step (e.g. a recovered copy, which isn't on disk yet). */
+  markDirty() {
+    this.dirtyOverride = true;
+    this.historyVersion++;
   }
 
   markSaved() {
-    this.structureDirty = false;
+    this.savedAt = this.undoStack.length ? this.undoStack[this.undoStack.length - 1] : null;
+    this.dirtyOverride = false;
     for (const s of this.sheets) s.markSaved();
+  }
+
+  /**
+   * Run a save. `write` must take its snapshot of the file before its first
+   * await. The book is marked saved only if nothing changed while it ran, so
+   * an edit made during a slow write stays unsaved. Returns whether it was.
+   */
+  async saveWith(write: () => Promise<void>): Promise<boolean> {
+    const token = this.token;
+    await write();
+    if (this.token !== token) return false;
+    this.markSaved();
+    return true;
   }
 
   /** A sheet name not already taken: "Sheet2", "Sheet3"… */

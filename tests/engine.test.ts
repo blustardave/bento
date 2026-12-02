@@ -1,12 +1,7 @@
 /* Formula engine: deep chains and the cost of an edit. */
 import { Doc, Book } from "../src/doc";
+import { eq, ok, done } from "./assert";
 
-let fails = 0;
-function eq(a: unknown, b: unknown, msg: string) {
-  const ja = JSON.stringify(a), jb = JSON.stringify(b);
-  if (ja !== jb) { fails++; console.log(`FAIL ${msg}\n  got ${ja}\n  exp ${jb}`); }
-}
-function ok(c: boolean, msg: string) { if (!c) { fails++; console.log("FAIL", msg); } }
 
 /* ---- Long chains, worked out bottom-first (as when the view sits at the bottom). ---- */
 for (const N of [1_000, 20_000, 100_000]) {
@@ -98,5 +93,4 @@ function timeEdit(rows: string[][], setup?: (d: Doc) => void): number {
   eq([d.display(4, 4), d.display(5, 4)], ["2", "3"], "…which then spills");
 }
 
-console.log(fails ? `${fails} ENGINE FAILURE(S)` : "ENGINE PASS");
-if (fails) process.exit(1);
+done("ENGINE");

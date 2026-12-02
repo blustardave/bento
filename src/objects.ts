@@ -360,8 +360,8 @@ export class ObjectLayer {
       d.commitObjects(before, "Move");
       this.host.onChange();
     }
-    else if (ctrl && k === "z") { stop(); this.grid.applyUndo(e.shiftKey ? d.redo() : d.undo()); this.host.onChange(); }
-    else if (ctrl && k === "y") { stop(); this.grid.applyUndo(d.redo()); this.host.onChange(); }
+    else if (ctrl && k === "z") { stop(); this.grid.undoStep(e.shiftKey); this.host.onChange(); }
+    else if (ctrl && k === "y") { stop(); this.grid.undoStep(true); this.host.onChange(); }
     else if (ctrl && k === "d") { stop(); this.duplicate(id); }
     else if (ctrl && (k === "c" || k === "x")) { stop(); this.clip = { ...o }; if (k === "x") this.remove(id); }
     else if (ctrl && k === "v") { stop(); this.pasteObject(); }

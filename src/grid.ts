@@ -1,11 +1,11 @@
 import { cmdKey, isAltGr, isMac } from "./platform";
 import { fromTSV, toTSV } from "./csv";
-import { CellSet, DEFAULT_WIDTH, Doc, Rect, Sel, allRects, selRect } from "./doc";
+import { CellSet, DEFAULT_WIDTH, Doc, Rect, Sel, allRects, selFromRects, selRect, subtractRect } from "./doc";
 import { Engine, offsetFormula } from "./formula";
 import { shortenNumber, tokenize, type Tok } from "./fcore";
 import { fillValues } from "./fill";
 import { DEFAULT_FONT, DEFAULT_SIZE, Style, Theme, applyNumFmt, ptToPx, resolveColor } from "./format";
-import { clamp, colName, maxOf, parseNum, pushAll } from "./util";
+import { MAX_COLS, clamp, colName, maxOf, parseNum, pushAll } from "./util";
 
 const BASE_ROW_H = 22;
 const BASE_HEAD_H = 24;
@@ -44,10 +44,13 @@ export interface GridHooks {
   /** Paste values only, read straight from the clipboard (when no paste event came). */
   /** Ctrl+Shift+V when no paste event follows: paste without formatting another way. */
   onPastePlain?(): void;
+  /** Undo or redo changed another sheet of the file: show it. */
+  onShowSheet?(doc: Doc): void;
 }
 
 type Drag =
   | { kind: "cells" }
+  | { kind: "deselect" }
   | { kind: "cols" }
   | { kind: "rows" }
   | { kind: "resize"; col: number; startX: number; startW: number; before: Map<number, number> }
@@ -125,6 +128,19 @@ export function rangesGrid(rects: Rect[]): { rows: number[]; cols: number[] } | 
  */
 const CLIP_TYPE = "application/x-bento-clip";
 let copyCount = 0;
+
+/**
+ * A block of cells moved from data rows `from` to data rows `to` (same
+ * length), columns c0.. to c1.., `w` wide: as a rectangle plus a shift, or
+ * undefined if either side isn't a run of consecutive rows (hidden or
+ * filtered rows in between), when there's no single shift to apply.
+ */
+export function movedBlock(from: number[], to: number[], c0: number, c1: number, w: number): { from: Rect; dr: number; dc: number } | undefined {
+  if (!from.length || from.length !== to.length || w <= 0) return undefined;
+  for (let i = 1; i < from.length; i++) if (from[i] !== from[0] + i || to[i] !== to[0] + i) return undefined;
+  if (to[0] < 0) return undefined;
+  return { from: { r0: from[0], r1: from[from.length - 1], c0, c1: c0 + w - 1 }, dr: to[0] - from[0], dc: c1 - c0 };
+}
 
 /** Same clipboard text, whatever the line endings and trailing newline. */
 export function sameClipText(a: string, b: string): boolean {
@@ -235,6 +251,12 @@ export class Grid {
   /** Freeze drag: how many rows/columns would be frozen. */
   private freezePreview: number | null = null;
   private hoverFreeze: "freezeRows" | "freezeCols" | null = null;
+  /**
+   * The last ⌘-click (Ctrl-click) that took cells out of the selection: what
+   * was selected before, where the click started, and the selection it gave.
+   * ⌘-drag and ⌘⇧-click extend it from the same start.
+   */
+  private removal: { base: Rect[]; ar: number; ac: number; r: number; c: number; zone: "cell" | "col" | "row"; result: Sel } | null = null;
   private editorWraps = false;
   /** When set, cells whose text matches are highlighted (find). */
   matcher: ((shown: string, raw: string) => boolean) | null = null;
@@ -849,15 +871,29 @@ export class Grid {
     if (this.fc) regions.push([rhw - L, this.bodyTop - L, this.bodyLeft, this.h, false, true]);
     if (this.fb) regions.push([this.bodyLeft - L, this.hh - L, this.w, this.bodyTop, true, false]);
     if (this.fb && this.fc) regions.push([rhw - L, this.hh - L, this.bodyLeft, this.bodyTop, true, true]);
-    const outline = (r: Rect, t: number) => {
+    // Which part of a range a pane shows: only its own rows and columns, so a
+    // range scrolled under a frozen pane never shows through it. Sides cut by
+    // the freeze line aren't drawn (the range carries on in the next pane).
+    let fRows = false, fCols = false;
+    const part = (r: Rect) => {
+      const r0 = fRows ? r.r0 : Math.max(r.r0, this.fb), r1 = fRows ? Math.min(r.r1, this.fb - 1) : r.r1;
+      const c0 = fCols ? r.c0 : Math.max(r.c0, this.fc), c1 = fCols ? Math.min(r.c1, this.fc - 1) : r.c1;
+      if (r0 > r1 || c0 > c1) return null;
       // Box from the grid line before the range to the grid line after it.
-      const x0 = this.colLeft(r.c0) - L, x1 = this.colLeft(r.c1) + this.cw(r.c1);
-      const y0 = this.rowTop(r.r0) - L, y1 = this.rowTop(r.r1) + this.rowH(r.r1);
+      return {
+        x0: this.colLeft(c0) - L, x1: this.colLeft(c1) + this.cw(c1),
+        y0: this.rowTop(r0) - L, y1: this.rowTop(r1) + this.rowH(r1),
+        top: r0 === r.r0, bottom: r1 === r.r1, left: c0 === r.c0, right: c1 === r.c1,
+      };
+    };
+    const outline = (r: Rect, t: number) => {
+      const b = part(r);
+      if (!b) return;
       const T = this.S(t);
-      ctx.fillRect(x0, y0, x1 - x0, T);
-      ctx.fillRect(x0, y1 - T, x1 - x0, T);
-      ctx.fillRect(x0, y0, T, y1 - y0);
-      ctx.fillRect(x1 - T, y0, T, y1 - y0);
+      if (b.top) ctx.fillRect(b.x0, b.y0, b.x1 - b.x0, T);
+      if (b.bottom) ctx.fillRect(b.x0, b.y1 - T, b.x1 - b.x0, T);
+      if (b.left) ctx.fillRect(b.x0, b.y0, T, b.y1 - b.y0);
+      if (b.right) ctx.fillRect(b.x1 - T, b.y0, T, b.y1 - b.y0);
     };
     const main = selRect(d.sel);
     // While dragging out a selection, only the tint and the active cell show
@@ -870,7 +906,9 @@ export class Grid {
     // solid one (as in Sheets), on exactly the same line, never both.
     const copied = this.copiedRects();
     const solid = (r: Rect) => !copied.some((q) => q.r0 === r.r0 && q.c0 === r.c0 && q.r1 === r.r1 && q.c1 === r.c1);
-    for (const [x0, y0, x1, y1] of regions) {
+    for (const [x0, y0, x1, y1, rowsFrozen, colsFrozen] of regions) {
+      fRows = rowsFrozen;
+      fCols = colsFrozen;
       ctx.save();
       ctx.beginPath();
       ctx.rect(x0, y0, x1 - x0, y1 - y0);
@@ -883,10 +921,16 @@ export class Grid {
       ctx.lineWidth = this.S(2);
       ctx.setLineDash([4, 3]);
       for (const r of copied) {
-        const bx0 = this.colLeft(r.c0) - L, bx1 = this.colLeft(r.c1) + this.cw(r.c1);
-        const by0 = this.rowTop(r.r0) - L, by1 = this.rowTop(r.r1) + this.rowH(r.r1);
+        const b = part(r);
+        if (!b) continue;
         const T = this.S(2);
-        ctx.strokeRect(bx0 + T / 2, by0 + T / 2, bx1 - bx0 - T, by1 - by0 - T);
+        const ax = b.x0 + T / 2, bx = b.x1 - T / 2, ay = b.y0 + T / 2, by = b.y1 - T / 2;
+        ctx.beginPath();
+        if (b.top) { ctx.moveTo(ax, ay); ctx.lineTo(bx, ay); }
+        if (b.right) { ctx.moveTo(bx, ay); ctx.lineTo(bx, by); }
+        if (b.bottom) { ctx.moveTo(bx, by); ctx.lineTo(ax, by); }
+        if (b.left) { ctx.moveTo(ax, by); ctx.lineTo(ax, ay); }
+        ctx.stroke();
       }
       ctx.setLineDash([]);
       ctx.restore();
@@ -955,20 +999,23 @@ export class Grid {
         }
       }
     }
-    const selVisible = sel.r1 >= r0 && sel.r0 <= r1;
+    // Only the part of the selection in this pane's rows and columns: a range
+    // scrolled under a frozen pane mustn't show through it.
+    const selVisible = sel.r1 >= r0 && sel.r0 <= r1 && sel.c1 >= c0 && sel.c0 <= c1;
     const selY0 = this.rowTop(Math.max(sel.r0, r0)) - (sel.r0 < r0 ? 3 : 0);
     const selY1 = this.rowTop(Math.min(sel.r1, r1)) + this.rowH(Math.min(sel.r1, r1)) + (sel.r1 > r1 ? 3 : 0);
-    const selX0 = this.colLeft(sel.c0);
-    const selX1 = this.colLeft(sel.c1) + this.cw(sel.c1);
+    const selX0 = this.colLeft(Math.max(sel.c0, c0)) - (sel.c0 < c0 ? 3 : 0);
+    const selX1 = this.colLeft(Math.min(sel.c1, c1)) + this.cw(Math.min(sel.c1, c1)) + (sel.c1 > c1 ? 3 : 0);
     const activeM = this.mergeAt(d.sel.ar, d.sel.ac);
     const single = activeM ? sel.r0 === activeM.r0 && sel.r1 === activeM.r1 && sel.c0 === activeM.c0 && sel.c1 === activeM.c1 : sel.r0 === sel.r1 && sel.c0 === sel.c1;
     if (selVisible && !single) {
       ctx.fillStyle = k.selFill;
       ctx.fillRect(selX0, selY0, selX1 - selX0, selY1 - selY0);
     }
-    const extras = (d.sel.extra ?? []).filter((e) => e.r1 >= r0 && e.r0 <= r1);
+    const extras = (d.sel.extra ?? []).filter((e) => e.r1 >= r0 && e.r0 <= r1 && e.c1 >= c0 && e.c0 <= c1);
     const extraBox = (e: Rect) => {
-      const x0 = this.colLeft(e.c0), x1 = this.colLeft(e.c1) + this.cw(e.c1);
+      const x0 = this.colLeft(Math.max(e.c0, c0)) - (e.c0 < c0 ? 3 : 0);
+      const x1 = this.colLeft(Math.min(e.c1, c1)) + this.cw(Math.min(e.c1, c1)) + (e.c1 > c1 ? 3 : 0);
       const y0 = this.rowTop(Math.max(e.r0, r0)) - (e.r0 < r0 ? 3 : 0);
       const y1 = this.rowTop(Math.min(e.r1, r1)) + this.rowH(Math.min(e.r1, r1)) + (e.r1 > r1 ? 3 : 0);
       return { x0, y0, x1, y1 };
@@ -1993,7 +2040,7 @@ export class Grid {
     }
     const h = src.r1 - src.r0 + 1, w = src.c1 - src.c0 + 1;
     const inSrc = (r: number, c: number) => !copy && r >= src.r0 && r <= src.r1 && c >= src.c0 && c <= src.c1;
-    const lastDisp = d.view ? d.view.length - 1 : Infinity;
+    const lastDisp = d.displayRows() - 1;
     let conflict = false;
     for (let i = 0; i < h && !conflict; i++) {
       const tr = dst.r0 + i;
@@ -2009,7 +2056,8 @@ export class Grid {
       const sr = d.dataRow(src.r0 + i);
       for (let j = 0; j < w; j++) src2.push({ r: sr, c: src.c0 + j, v: d.raw(sr, src.c0 + j), style: d.styleId(sr, src.c0 + j) });
     }
-    if (!copy) for (const s of src2) cells.push({ r: s.r, c: s.c, v: "", style: 0 });
+    const writes: CellSet[] = [];
+    const landing = new Set<number>();
     for (let i = 0; i < h; i++) {
       const disp = dst.r0 + i;
       if (disp > lastDisp) break;
@@ -2019,10 +2067,19 @@ export class Grid {
         const tc = dst.c0 + j;
         // Copies shift relative references, like paste; moves keep formulas exactly as they were.
         const v = copy ? offsetFormula(s.v, tr - s.r, tc - s.c) : s.v;
-        cells.push({ r: tr, c: tc, v, style: s.style });
+        writes.push({ r: tr, c: tc, v, style: s.style });
+        landing.add(tr * 65536 + tc);
       }
     }
-    d.setCells(cells, copy ? "Copy cells" : "Move cells");
+    // Clear the old place, except where the block lands on itself: clearing
+    // those too would wipe what's just been written there.
+    if (!copy) for (const s of src2) if (!landing.has(s.r * 65536 + s.c)) cells.push({ r: s.r, c: s.c, v: "", style: 0 });
+    for (const w of writes) cells.push(w);
+    // Formulas pointing at moved cells follow them (as in Excel).
+    const moved = copy ? undefined : movedBlock(
+      Array.from({ length: h }, (_, i) => d.dataRow(src.r0 + i)),
+      Array.from({ length: h }, (_, i) => dst.r0 + i > lastDisp ? -1 : d.dataRow(dst.r0 + i)), src.c0, dst.c0, w);
+    d.setCells(cells, copy ? "Copy cells" : "Move cells", undefined, moved);
     const sel = d.sel;
     this.select({
       ar: sel.ar + (dst.r0 - src.r0), ac: sel.ac + (dst.c0 - src.c0),
@@ -2040,7 +2097,7 @@ export class Grid {
     if (!dx && !dy) { this.fillTarget = null; return; }
     const r = this.rowAt(clamp(y, this.hh, this.h - 1));
     const c = this.colAt(clamp(x, this.rowHeaderWidth(), this.w - 1));
-    const lastRow = this.doc!.view ? this.doc!.view.length - 1 : this.doc!.displayRows() - 1;
+    const lastRow = this.doc!.displayRows() - 1;
     if (dy >= dx) {
       if (r > src.r1) this.fillTarget = { ...src, r1: Math.min(r, lastRow) };
       else if (r < src.r0) this.fillTarget = { ...src, r0: r };
@@ -2079,7 +2136,7 @@ export class Grid {
         let tr: number, tc: number;
         if (vertical) {
           const disp = backward ? src.r0 - 1 - k : src.r1 + 1 + k;
-          if (disp < 0 || (d.view && disp >= d.view.length)) continue;
+          if (disp < 0) continue;
           tr = d.dataRow(disp); tc = src.c0 + li;
         } else {
           const col = backward ? src.c0 - 1 - k : src.c1 + 1 + k;
@@ -2229,7 +2286,7 @@ export class Grid {
       const px = 13 * z;
       es.font = `${px}px "Cascadia Mono", "Cascadia Code", Consolas, "SF Mono", Menlo, "Courier New", monospace`;
       es.lineHeight = Math.round(px * 1.45) + "px";
-      es.padding = `${Math.max(0, Math.round((this.rh - px * 1.45) / 2))}px ${this.pad - 1}px`;
+      es.padding = this.editorPadding(Math.round(px * 1.45));
       es.background = "";
       es.color = "";
       es.textDecoration = "none";
@@ -2241,7 +2298,7 @@ export class Grid {
       const px = ptToPx(s.size ?? DEFAULT_SIZE) * z;
       es.font = this.cellFont(s);
       es.lineHeight = Math.round(px * 1.35) + "px";
-      es.padding = `${Math.max(0, Math.round((this.rh - px * 1.35) / 2))}px ${this.pad - 1}px`;
+      es.padding = this.editorPadding(Math.round(px * 1.35));
       // The cell's own fill, so typing doesn't flash a different colour.
       es.background = resolveColor(s.fill, this.theme) ?? "";
       es.color = resolveColor(s.color, this.theme) ?? "";
@@ -2250,6 +2307,18 @@ export class Grid {
       es.whiteSpace = s.wrap === "wrap" ? "pre-wrap" : "pre";
       this.editorWraps = s.wrap === "wrap";
     }
+  }
+
+  /**
+   * Padding that puts the editor's text where the grid draws it: the box
+   * starts one grid line before the cell, inside a 2px border, so take those
+   * off the cell's own padding. Vertically, a line of `lh` is centred in the row.
+   */
+  private editorPadding(lh: number): string {
+    const L = this.lw, T = this.S(2);
+    this.editor.style.borderWidth = T + "px";
+    const top = Math.max(0, (this.rh - lh) / 2 + L - T);
+    return `${top}px ${Math.max(0, this.pad + L - T)}px 0`;
   }
 
   /** Coloured copy of the formula drawn under the (see-through) editor text, and a live result. */
@@ -2396,23 +2465,26 @@ export class Grid {
     this.editor.style.visibility = offscreen ? "hidden" : "visible";
     this.ctx.font = this.editor.style.font || this.font;
     const lh = parseFloat(this.editor.style.lineHeight) || 18;
+    // The box sits exactly where the selection outline was (from the grid
+    // line before the cell to the grid line after it), so starting to type
+    // doesn't move the border or the text. It only grows once the text no
+    // longer fits: wider for longer text, a line taller for each new line.
+    const L = this.lw;
+    const cellW = cw + L;
     let width: number, nlines: number;
     if (this.editorWraps) {
-      width = cw + 3;
+      width = cellW;
       nlines = this.wrapLines(this.editor.value, cw - this.pad * 2).length;
     } else {
       const lines = this.editor.value.split("\n");
       let tw = 0;
       for (const l of lines) tw = Math.max(tw, this.ctx.measureText(l).width);
-      width = clamp(Math.ceil(tw + this.pad * 2 + 14), cw + 3, Math.max(cw + 3, this.w - x - 16));
+      width = clamp(Math.ceil(tw + this.pad * 2 + 2 * L + 4), cellW, Math.max(cellW, this.w - x - 16));
       nlines = lines.length;
     }
-    // One line fills the cell exactly (the padding centres it there);
-    // each extra line grows the box by a line.
-    const height = ch + 2 + Math.max(0, nlines - 1) * lh;
+    const height = ch + L + Math.max(0, nlines - 1) * lh;
     Object.assign(this.editor.style, {
-      // Same edges as the selection outline (2px, centred on the grid lines).
-      left: x - 1 + "px", top: y - 1 + "px", width: width - 1 + "px", height: height + "px",
+      left: x - L + "px", top: y - L + "px", width: width + "px", height: height + "px",
     });
     this.paintFormula();
   }
@@ -2526,11 +2598,14 @@ export class Grid {
     // A single copied value pasted onto a bigger selection fills it.
     const fill = bh === 1 && bw === 1 && (s.r1 > s.r0 || s.c1 > s.c0);
     const h = fill ? s.r1 - s.r0 + 1 : bh;
-    const w = fill ? s.c1 - s.c0 + 1 : bw;
+    let w = fill ? s.c1 - s.c0 + 1 : bw;
+    if (s.c0 + w > MAX_COLS) {
+      w = MAX_COLS - s.c0;
+      this.hooks.onNotice?.(`A sheet can have at most ${MAX_COLS.toLocaleString()} columns: the columns past that weren't pasted`);
+    }
     const cells: CellSet[] = [];
     for (let i = 0; i < h; i++) {
       const disp = s.r0 + i;
-      if (d.view && disp >= d.view.length) break;
       const dr = d.dataRow(disp);
       for (let j = 0; j < w; j++) {
         let v = fill ? block[0][0] : block[i][j] ?? "";
@@ -2549,36 +2624,42 @@ export class Grid {
       }
     }
     const after: Sel = { ar: s.r0, ac: s.c0, fr: s.r0 + h - 1, fc: s.c0 + w - 1 };
-    if (cut) {
-      // Empty the cut cells first (except where the paste lands), all in one undo step.
-      const landing = new Set(cells.map((x) => x.r * 65536 + x.c));
-      const clears: CellSet[] = [];
-      cut.rows.forEach((r) => { for (let j = 0; j < (cut.raw[0]?.length ?? 0); j++) if (!landing.has(r * 65536 + cut.c + j)) clears.push({ r, c: cut.c + j, v: "", style: 0 }); });
-      d.setCells([...clears, ...cells], "Move cells", after);
-      lastCopy = null; // as in Excel, a cut pastes once
-    } else d.setCells(cells, mode === "normal" ? "Paste" : "Paste special", after);
-    if (internal && (mode === "normal" || mode === "format")) {
-      // Whole columns (or rows) bring their widths (heights) when pasted onto
-      // whole columns, or into the first cell of one, as in Excel.
-      const single = s.r0 === s.r1 && s.c0 === s.c1;
-      if (internal.widths && (this.isWholeCols(s) || (single && s.r0 === 0))) {
-        const before = new Map(d.widths);
-        internal.widths.forEach((w, j) => d.widths.set(s.c0 + j, w));
-        d.remeasureAll();
-        d.commitWidths(before, "Paste column widths");
-        const cols = internal.widths.map((_, j) => s.c0 + j);
-        const hide = new Set((internal.hiddenCols ?? []).map((j) => s.c0 + j));
-        if (cols.some((c) => d.hidden.has(c) !== hide.has(c))) {
-          d.setColumnsHidden(cols.filter((c) => !hide.has(c)), false);
-          if (hide.size) d.setColumnsHidden([...hide], true);
+    // Cells, column widths, hidden columns and row heights: one undo step.
+    d.book.transaction(cut ? "Move cells" : mode === "normal" ? "Paste" : "Paste special", () => {
+      if (cut) {
+        // Empty the cut cells first (except where the paste lands), all in one undo step.
+        const landing = new Set(cells.map((x) => x.r * 65536 + x.c));
+        const clears: CellSet[] = [];
+        cut.rows.forEach((r) => { for (let j = 0; j < (cut.raw[0]?.length ?? 0); j++) if (!landing.has(r * 65536 + cut.c + j)) clears.push({ r, c: cut.c + j, v: "", style: 0 }); });
+        const cw = cut.raw[0]?.length ?? 0;
+        const moved = fill || cut.cols || h !== cut.rows.length || w !== cw ? undefined
+          : movedBlock(cut.rows, Array.from({ length: h }, (_, i) => d.dataRow(s.r0 + i)), cut.c, s.c0, cw);
+        d.setCells([...clears, ...cells], "Move cells", after, moved);
+        lastCopy = null; // as in Excel, a cut pastes once
+      } else d.setCells(cells, mode === "normal" ? "Paste" : "Paste special", after);
+      if (internal && (mode === "normal" || mode === "format")) {
+        // Whole columns (or rows) bring their widths (heights) when pasted onto
+        // whole columns, or into the first cell of one, as in Excel.
+        const single = s.r0 === s.r1 && s.c0 === s.c1;
+        if (internal.widths && (this.isWholeCols(s) || (single && s.r0 === 0))) {
+          const before = new Map(d.widths);
+          internal.widths.forEach((w, j) => d.widths.set(s.c0 + j, w));
+          d.remeasureAll();
+          d.commitWidths(before, "Paste column widths");
+          const cols = internal.widths.map((_, j) => s.c0 + j);
+          const hide = new Set((internal.hiddenCols ?? []).map((j) => s.c0 + j));
+          if (cols.some((c) => d.hidden.has(c) !== hide.has(c))) {
+            d.setColumnsHidden(cols.filter((c) => !hide.has(c)), false);
+            if (hide.size) d.setColumnsHidden([...hide], true);
+          }
+        }
+        if (internal.heights && (this.isWholeRows(s) || (single && s.c0 === 0))) {
+          const byH = new Map<number | null, number[]>();
+          internal.heights.forEach((hgt, i) => { const k = hgt ?? null; byH.set(k, [...(byH.get(k) ?? []), d.dataRow(s.r0 + i)]); });
+          for (const [hgt, rs] of byH) d.setRowHeights(rs, hgt, "Paste row heights");
         }
       }
-      if (internal.heights && (this.isWholeRows(s) || (single && s.c0 === 0))) {
-        const byH = new Map<number | null, number[]>();
-        internal.heights.forEach((hgt, i) => { const k = hgt ?? null; byH.set(k, [...(byH.get(k) ?? []), d.dataRow(s.r0 + i)]); });
-        for (const [hgt, rs] of byH) d.setRowHeights(rs, hgt, "Paste row heights");
-      }
-    }
+    });
     this.select(after, false);
     this.hooks.onChange();
   }
@@ -2715,6 +2796,8 @@ export class Grid {
       case "Escape":
         this.matcher = null;
         if (lastCopy?.mark || lastCopy?.cut) { lastCopy.mark = undefined; lastCopy.cut = undefined; this.invalidate(); } // Esc drops the copied outline (and cancels a cut)
+        // …and deselects: only the active cell stays selected.
+        if (s.extra?.length || s.fr !== s.ar || s.fc !== s.ac) this.select({ ar: s.ar, ac: s.ac, fr: s.ar, fc: s.ac }, false);
         this.invalidate();
         handled = false;
         break;
@@ -2729,8 +2812,8 @@ export class Grid {
       switch (e.key.toLowerCase()) {
         case "a": this.selectAll(); break;
         case "d": this.fillDown(); break;
-        case "z": this.applyUndo(sh ? d.redo() : d.undo()); break;
-        case "y": this.applyUndo(d.redo()); break;
+        case "z": this.undoStep(sh); break;
+        case "y": this.undoStep(true); break;
         case " ": this.select({ ar: 0, ac: s.ac, fr: this.fullRow(), fc: s.fc }, false); break;
         default: handled = false;
       }
@@ -2739,6 +2822,21 @@ export class Grid {
       handled = true;
     }
     if (handled) e.preventDefault();
+  }
+
+  /**
+   * Undo (or redo) the file's last step. The history is per file, so the step
+   * may be on another sheet: that sheet is shown first, as in Excel.
+   */
+  undoStep(redo: boolean) {
+    const d = this.doc;
+    if (!d) return;
+    if (this.editing) this.commitEdit();
+    const res = redo ? d.book.redo() : d.book.undo();
+    if (!res) return;
+    if (res.doc !== this.doc) this.hooks.onShowSheet?.(res.doc);
+    if (res.sel) this.applyUndo(res.sel);
+    else { this.invalidate(); this.hooks.onChange(); }
   }
 
   applyUndo(sel: Sel | null) {
@@ -2879,7 +2977,16 @@ export class Grid {
       if (!e.shiftKey && !e.ctrlKey && !e.metaKey && this.startReorder(zone, x, y)) { sc.setPointerCapture(e.pointerId); return; }
       const hit = !e.shiftKey && !e.ctrlKey && !e.metaKey ? this.widgetHit(x, y) : null;
       // On a Mac, Control-click is a right-click, so only ⌘ adds a range.
-      this.pointSelect(zone, x, y, e.shiftKey, (isMac ? e.metaKey : e.ctrlKey || e.metaKey) && !e.shiftKey);
+      const cmd = isMac ? e.metaKey : e.ctrlKey || e.metaKey;
+      // ⌘-clicking selected cells takes them out of the selection.
+      if (cmd && zone !== "corner" && this.startRemoval(zone, x, y, e.shiftKey)) {
+        this.drag = { kind: "deselect" };
+        sc.setPointerCapture(e.pointerId);
+        this.pointer = { x, y };
+        this.startAutoScroll();
+        return;
+      }
+      this.pointSelect(zone, x, y, e.shiftKey, cmd && !e.shiftKey);
       if (hit?.kind === "check") { this.toggleChecks([{ r: hit.r, c: hit.c }]); return; }
       if (hit?.kind === "list") { this.openDropdown(); return; }
       this.drag = zone === "col" ? { kind: "cols" } : zone === "row" ? { kind: "rows" } : zone === "cell" ? { kind: "cells" } : null;
@@ -3076,6 +3183,44 @@ export class Grid {
   }
 
   /**
+   * ⌘-click (Ctrl-click) on something already selected: take it out of the
+   * selection. With ⇧, extend the last such removal to here instead. False
+   * if this click isn't a removal (it adds a range as usual).
+   */
+  private startRemoval(zone: "cell" | "col" | "row", x: number, y: number, extend: boolean): boolean {
+    const d = this.doc!;
+    const r = this.rowAt(y), c = this.colAt(x);
+    if (extend && this.removal && this.removal.result === d.sel && this.removal.zone === zone) {
+      this.removeTo(r, c);
+      return true;
+    }
+    const rects = allRects(d.sel);
+    const R = this.fullRow(), C = this.fullCol();
+    const inside = rects.some((q) => zone === "col" ? q.r0 === 0 && q.r1 >= R && c >= q.c0 && c <= q.c1
+      : zone === "row" ? q.c0 === 0 && q.c1 >= C && r >= q.r0 && r <= q.r1
+      : r >= q.r0 && r <= q.r1 && c >= q.c0 && c <= q.c1);
+    if (!inside) return false;
+    this.removal = { base: rects, ar: d.sel.ar, ac: d.sel.ac, r, c, zone, result: d.sel };
+    this.removeTo(r, c);
+    return true;
+  }
+
+  /** Take the range from the removal's start to (r, c) out of what was selected before it. */
+  private removeTo(r: number, c: number) {
+    const m = this.removal;
+    if (!m) return;
+    const R = this.fullRow(), C = this.fullCol();
+    const rect: Rect = {
+      r0: m.zone === "col" ? 0 : Math.min(m.r, r), r1: m.zone === "col" ? R : Math.max(m.r, r),
+      c0: m.zone === "row" ? 0 : Math.min(m.c, c), c1: m.zone === "row" ? C : Math.max(m.c, c),
+    };
+    const left = m.base.flatMap((q) => subtractRect(q, rect));
+    // Nothing left: just the clicked cell stays selected.
+    this.select(selFromRects(left, m.ar, m.ac) ?? { ar: r, ac: c, fr: r, fc: c }, false);
+    m.result = this.doc!.sel;
+  }
+
+  /**
    * Click selection. Shift extends the current range to the clicked cell;
    * Ctrl keeps what's selected and starts another range.
    */
@@ -3100,6 +3245,7 @@ export class Grid {
     const s = d.sel;
     const c = this.colAt(clamp(x, this.rowHeaderWidth(), this.w - 1));
     const r = this.rowAt(clamp(y, this.hh, this.h - 1));
+    if (drag.kind === "deselect") { this.removeTo(r, c); return; }
     if (drag.kind === "cells") { if (r !== s.fr || c !== s.fc) this.select({ ...s, fr: r, fc: c }, false); }
     else if (drag.kind === "cols") { if (c !== s.fc) this.select({ ...s, fc: c }, false); }
     else if (drag.kind === "rows") { if (r !== s.fr) this.select({ ...s, fr: r }, false); }
