@@ -20,12 +20,14 @@ const sheets = () => {
   const { book, s1, s2 } = sheets();
   s1.setCells([{ r: 0, c: 0, v: "5" }]);
   defineName(s2, "Total", "S1!$A$1");
-  s1.undo(); // undo an unrelated edit on another sheet
-  eq([...book.names.keys()], ["TOTAL"], "undoing an edit doesn't delete a name made since");
-  s2.undo();
-  eq(book.names.size, 0, "undo removes the name that was just defined");
-  s2.redo();
-  eq([...book.names.keys()], ["TOTAL"], "redo brings it back");
+  // One history for the file: undo takes back the newest step first, whichever sheet it's on.
+  book.undo();
+  eq([book.names.size, s1.raw(0, 0)], [0, "5"], "undo removes the name that was just defined, and keeps the earlier edit");
+  book.undo();
+  eq([book.names.size, s1.raw(0, 0)], [0, ""], "the next undo takes back the edit");
+  book.redo();
+  book.redo();
+  eq([[...book.names.keys()], s1.raw(0, 0)], [["TOTAL"], "5"], "redo brings both back");
   // Deleting rows a name points at still updates (and undo restores) the name.
   s1.load([["1"], ["2"], ["3"]]);
   defineName(s1, "Third", "S1!$A$3");

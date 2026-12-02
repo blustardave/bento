@@ -67,6 +67,25 @@ interface Op {
   selAfter?: Sel;
 }
 
+/**
+ * One step in a file's undo history. `doc` is the sheet it changed (shown
+ * again when it's undone or redone, with `selBefore`/`selAfter`); sheet-level
+ * steps (adding or moving sheets) say which sheet to show instead.
+ */
+export interface Step {
+  label: string;
+  run(): void;
+  undo(): void;
+  doc: Doc | null;
+  selBefore?: Sel;
+  selAfter?: Sel;
+  showOnUndo?: () => Doc | undefined;
+  showOnRedo?: () => Doc | undefined;
+}
+
+/** What undo/redo did: the sheet to show, and the selection to put back (if any). */
+export interface UndoResult { doc: Doc; sel: Sel | null }
+
 interface CellChange { r: number; c: number; before: string; after: string; doc?: Doc }
 
 /** A cell edit: a new value, a new style id, or both. */
@@ -200,10 +219,8 @@ export class Doc {
   measureRow: ((r: number) => number) | null = null;
 
   readonly engine: Engine;
-  private undoStack: Op[] = [];
-  private redoStack: Op[] = [];
-  private savedAt: Op | null = null;
-  private dirtyOverride = false;
+  /** Changed in a way that isn't an undo step (freeze panes, CSV settings). */
+  dirtyOverride = false;
   /** Bumped on every change, so views know to redraw. */
   version = 0;
 
@@ -279,12 +296,13 @@ export class Doc {
     return this.widths.get(c) ?? DEFAULT_WIDTH;
   }
 
+  /** Unsaved changes in the file this sheet belongs to (undo history is per file). */
   get dirty(): boolean {
-    return this.dirtyOverride || this.top() !== this.savedAt;
+    return this.book.dirty;
   }
 
+  /** Called by Book.markSaved. */
   markSaved() {
-    this.savedAt = this.top();
     this.dirtyOverride = false;
     this.keepRows = this.rows.length;
     this.keepCols = this.cols;
@@ -294,10 +312,6 @@ export class Doc {
   markDirty() {
     this.dirtyOverride = true;
     this.version++;
-  }
-
-  private top(): Op | null {
-    return this.undoStack.length ? this.undoStack[this.undoStack.length - 1] : null;
   }
 
   /** Does any cell hold a working formula? (Text like "=== Totals ===" doesn't count.) */
@@ -349,38 +363,33 @@ export class Doc {
     const namesChanged = !sameNames(nBefore, this.book.names);
     const nAfter = namesChanged ? new Map(this.book.names) : null;
     const setNames = (m: Map<string, { name: string; ref: string }>) => { this.book.names = new Map(m); this.book.recalcAll(); };
-    op.undo = () => { undo(); this.merges = mBefore.map((m) => ({ ...m })); [this.gridRows, this.gridCols] = gBefore; this.objects = cloneObjects(oBefore); if (namesChanged) setNames(nBefore); };
-    op.run = () => { run(); this.merges = mAfter.map((m) => ({ ...m })); [this.gridRows, this.gridCols] = gAfter; this.objects = cloneObjects(oAfter); if (nAfter) setNames(nAfter); };
-    this.undoStack.push(op);
-    if (this.undoStack.length > MAX_UNDO) {
-      const dropped = this.undoStack.shift();
-      if (dropped === this.savedAt) this.dirtyOverride = true;
-    }
-    this.redoStack = [];
+    this.book.record({
+      label: op.label,
+      doc: this,
+      selBefore: op.selBefore,
+      selAfter: op.selAfter,
+      undo: () => { undo(); this.merges = mBefore.map((m) => ({ ...m })); [this.gridRows, this.gridCols] = gBefore; this.objects = cloneObjects(oBefore); if (namesChanged) setNames(nBefore); this.afterStep(); },
+      run: () => { run(); this.merges = mAfter.map((m) => ({ ...m })); [this.gridRows, this.gridCols] = gAfter; this.objects = cloneObjects(oAfter); if (nAfter) setNames(nAfter); this.afterStep(); },
+    });
     this.changed();
   }
 
-  get canUndo() { return this.undoStack.length > 0; }
-  get canRedo() { return this.redoStack.length > 0; }
-
-  undo(): Sel | null {
-    const op = this.undoStack.pop();
-    if (!op) return null;
-    op.undo();
-    this.redoStack.push(op);
+  /** After a step on this sheet is undone or redone. */
+  private afterStep() {
     this.refreshView();
     this.changed();
-    return op.selBefore;
+  }
+
+  get canUndo() { return this.book.canUndo; }
+  get canRedo() { return this.book.canRedo; }
+
+  /** Undo the file's last step (whichever sheet it was on). The selection it restores, if any. */
+  undo(): Sel | null {
+    return this.book.undo()?.sel ?? null;
   }
 
   redo(): Sel | null {
-    const op = this.redoStack.pop();
-    if (!op) return null;
-    op.run();
-    this.undoStack.push(op);
-    this.refreshView();
-    this.changed();
-    return op.selAfter ?? op.selBefore;
+    return this.book.redo()?.sel ?? null;
   }
 
   /* ------------------------------ edits ------------------------------ */
@@ -1268,18 +1277,32 @@ export class Doc {
 
   /* ----------------------------- filters ----------------------------- */
 
+  /** Filter a column (hide rows holding these values), or with null/empty, stop filtering it. One undo step. */
   setFilter(col: number, hiddenValues: Set<string> | null) {
-    if (hiddenValues && hiddenValues.size) this.filters.set(col, hiddenValues);
-    else this.filters.delete(col);
-    this.refreshView();
-    this.markDirty(); // filters are saved in the file
+    const next = new Map(this.filters);
+    if (hiddenValues && hiddenValues.size) next.set(col, new Set(hiddenValues));
+    else next.delete(col);
+    this.changeFilters(next, hiddenValues?.size ? "Filter" : "Remove filter");
   }
 
   clearFilters() {
     if (!this.filters.size) return;
-    this.filters.clear();
-    this.refreshView();
-    this.markDirty();
+    this.changeFilters(new Map(), "Clear filters");
+  }
+
+  private changeFilters(next: Map<number, Set<string>>, label: string) {
+    const before = this.filters;
+    const same = before.size === next.size && [...next].every(([k, v]) => {
+      const b = before.get(k);
+      return !!b && b.size === v.size && [...v].every((x) => b.has(x));
+    });
+    if (same) return;
+    this.push({
+      label,
+      selBefore: { ...this.sel },
+      run: () => { this.filters = next; this.refreshView(); },
+      undo: () => { this.filters = before; this.refreshView(); },
+    });
   }
 
   refreshView() {
@@ -1358,9 +1381,8 @@ export class Doc {
     this.gridCols = Math.max(26, cols);
     this.keepRows = rows.length;
     this.keepCols = cols;
-    this.undoStack = [];
-    this.redoStack = [];
-    this.savedAt = null;
+    // New contents: earlier steps on this sheet no longer apply.
+    this.book.forget(this);
     this.engine.structureChanged();
     this.changed();
   }
@@ -1416,35 +1438,190 @@ export class Book {
   source: import("./native").FileRef | null = null;
   sheets: Doc[] = [];
   current = 0;
-  /** Sheets added, removed, renamed or reordered since the last save. */
-  structureDirty = false;
   /** Defined names, by upper-case name: e.g. SALES → Sheet1!$B$2:$B$40. */
   names = new Map<string, { name: string; ref: string }>();
+
+  /* ------------------------------ undo history ------------------------------ */
+  // One history for the whole file: edits on one sheet can change formulas on
+  // others, so undoing them one sheet at a time could undo things out of order.
+
+  private undoStack: Step[] = [];
+  private redoStack: Step[] = [];
+  /** The step the file was last saved at (null: before any step). */
+  private savedAt: Step | null = null;
+  /** Changed in a way that isn't in the history (e.g. a recovered copy). */
+  private dirtyOverride = false;
+  /** Bumped on every step, undo and redo (part of `token`). */
+  private historyVersion = 0;
+  /** Steps made inside transaction(), to be recorded as one. */
+  private group: Step[] | null = null;
+
+  /** Add a step that has already been carried out. */
+  record(step: Step) {
+    this.historyVersion++;
+    if (this.group) { this.group.push(step); return; }
+    this.undoStack.push(step);
+    if (this.undoStack.length > MAX_UNDO) {
+      const dropped = this.undoStack.shift();
+      if (dropped === this.savedAt) this.dirtyOverride = true;
+    }
+    this.redoStack = [];
+  }
+
+  /** Run `fn`, recording every step it makes as one undo step. */
+  transaction(label: string, fn: () => void) {
+    if (this.group) { fn(); return; } // already in one
+    const group: Step[] = [];
+    this.group = group;
+    try { fn(); } finally { this.group = null; }
+    if (!group.length) return;
+    if (group.length === 1) { this.record(group[0]); return; }
+    const first = group[0], last = group[group.length - 1];
+    this.record({
+      label,
+      doc: first.doc,
+      selBefore: first.selBefore,
+      selAfter: last.selAfter ?? last.selBefore,
+      run: () => { for (const st of group) st.run(); },
+      undo: () => { for (let i = group.length - 1; i >= 0; i--) group[i].undo(); },
+    });
+  }
+
+  get canUndo() { return this.undoStack.length > 0; }
+  get canRedo() { return this.redoStack.length > 0; }
+  /** How many steps can be undone (for tests). */
+  get historyLength() { return this.undoStack.length; }
+
+  undo(): UndoResult | null {
+    const step = this.undoStack.pop();
+    if (!step) return null;
+    step.undo();
+    this.redoStack.push(step);
+    this.historyVersion++;
+    return this.shown(step.showOnUndo?.() ?? step.doc, step.doc ? step.selBefore ?? null : null);
+  }
+
+  redo(): UndoResult | null {
+    const step = this.redoStack.pop();
+    if (!step) return null;
+    step.run();
+    this.undoStack.push(step);
+    this.historyVersion++;
+    return this.shown(step.showOnRedo?.() ?? step.doc, step.doc ? step.selAfter ?? step.selBefore ?? null : null);
+  }
+
+  private shown(doc: Doc | null | undefined, sel: Sel | null): UndoResult {
+    const d = doc && this.sheets.includes(doc) ? doc : this.sheet ?? this.sheets[0];
+    return { doc: d, sel: d === doc ? sel : null };
+  }
+
+  /** A sheet's contents were replaced (loaded): drop the steps that changed it. */
+  forget(doc: Doc) {
+    const keep = (st: Step) => st.doc !== doc;
+    if (this.undoStack.every(keep) && this.redoStack.every(keep)) return;
+    const savedGone = this.savedAt !== null && !keep(this.savedAt);
+    this.undoStack = this.undoStack.filter(keep);
+    this.redoStack = this.redoStack.filter(keep);
+    if (savedGone) this.dirtyOverride = true;
+  }
 
   /** Rewrite every defined name's reference. */
   rewriteNames(f: (ref: string) => string) {
     for (const [k, v] of this.names) {
       const next = f(v.ref);
-      if (next !== v.ref) { this.names.set(k, { ...v, ref: next }); this.structureDirty = true; }
+      if (next !== v.ref) this.names.set(k, { ...v, ref: next });
     }
+  }
+
+  /* --------------------------- sheets (undoable) --------------------------- */
+
+  /** A file-level step: changes to the list of sheets, their names and tabs. */
+  private sheetStep(label: string, run: () => void, undo: () => void, show: { undo?: () => Doc | undefined; redo?: () => Doc | undefined } = {}) {
+    const after = () => { this.recalcAll(); };
+    run();
+    after();
+    this.record({ label, doc: null, run: () => { run(); after(); }, undo: () => { undo(); after(); }, showOnUndo: show.undo, showOnRedo: show.redo });
+  }
+
+  /** Add a sheet at `at` (it becomes the current sheet). */
+  addSheet(doc: Doc, at: number, label = "Add sheet") {
+    const shownBefore = this.sheet;
+    this.sheetStep(label,
+      () => { this.sheets.splice(at, 0, doc); this.current = at; },
+      () => { this.sheets.splice(this.sheets.indexOf(doc), 1); this.current = Math.max(0, this.sheets.indexOf(shownBefore)); },
+      { undo: () => shownBefore, redo: () => doc });
+  }
+
+  /** Delete a sheet (the file always keeps at least one). */
+  deleteSheet(doc: Doc) {
+    const i = this.sheets.indexOf(doc);
+    if (i < 0 || this.sheets.length < 2) return;
+    const shownBefore = this.sheet;
+    const next = () => this.sheets[Math.min(i, this.sheets.length - 1)];
+    this.sheetStep(`Delete "${doc.sheetName}"`,
+      () => {
+        this.sheets.splice(i, 1);
+        // The sheet on screen keeps its place in the file's idea of "current".
+        this.current = Math.max(0, this.sheets.indexOf(shownBefore === doc ? next() : shownBefore));
+      },
+      () => { this.sheets.splice(i, 0, doc); this.current = i; },
+      { undo: () => doc, redo: () => (shownBefore === doc ? next() : shownBefore) });
+  }
+
+  /** Move the sheet at `from` to `to`. */
+  moveSheet(from: number, to: number) {
+    if (from === to || from < 0 || to < 0 || from >= this.sheets.length || to >= this.sheets.length) return;
+    const doc = this.sheets[from];
+    const move = (a: number, b: number) => {
+      const shown = this.sheet;
+      this.sheets.splice(a, 1);
+      this.sheets.splice(b, 0, doc);
+      this.current = this.sheets.indexOf(shown);
+    };
+    this.sheetStep("Move sheet", () => move(from, to), () => move(to, from));
   }
 
   /** Rename a sheet, updating references to it everywhere. */
   renameSheet(doc: Doc, name: string) {
     const old = doc.sheetName;
     if (old === name) return;
-    for (const s of this.sheets) {
-      let touched = false;
-      for (const row of s.rows) for (let c = 0; c < row.length; c++) {
+    // The formulas it rewrites, by sheet and position, so undo can put them back.
+    const edits: { doc: Doc; r: number; c: number; was: string; now: string }[] = [];
+    for (const s of this.sheets) s.rows.forEach((row, r) => {
+      for (let c = 0; c < row.length; c++) {
         const v = row[c];
-        if (v.charCodeAt(0) === 61 && v.includes("!")) { const nv = renameSheetInFormula(v, old, name); if (nv !== v) { row[c] = nv; touched = true; } }
+        if (v.charCodeAt(0) === 61 && v.includes("!")) {
+          const nv = renameSheetInFormula(v, old, name);
+          if (nv !== v) edits.push({ doc: s, r, c, was: v, now: nv });
+        }
       }
-      if (touched) { s.engine.structureChanged(); s.version++; }
-    }
-    this.rewriteNames((ref) => renameSheetInFormula("=" + ref, old, name).slice(1));
-    doc.sheetName = name;
-    for (const s of this.sheets) s.engine.invalidate();
-    this.structureDirty = true;
+    });
+    const namesBefore = new Map(this.names);
+    let namesAfter: Map<string, { name: string; ref: string }> | null = null;
+    const apply = (forward: boolean) => {
+      for (const e of edits) e.doc.rows[e.r][e.c] = forward ? e.now : e.was;
+      for (const s of new Set(edits.map((e) => e.doc))) s.engine.structureChanged();
+      doc.sheetName = forward ? name : old;
+      if (forward) {
+        if (namesAfter) this.names = new Map(namesAfter);
+        else { this.rewriteNames((ref) => renameSheetInFormula("=" + ref, old, name).slice(1)); namesAfter = new Map(this.names); }
+      } else this.names = new Map(namesBefore);
+      for (const s of this.sheets) { s.engine.invalidate(); s.version++; }
+    };
+    this.sheetStep(`Rename "${old}"`, () => apply(true), () => apply(false), { undo: () => doc, redo: () => doc });
+  }
+
+  /** Tab colour (undefined: none). */
+  setTabColor(doc: Doc, color: string | undefined) {
+    const was = doc.tabColor;
+    if (was === color) return;
+    this.sheetStep("Tab colour", () => { doc.tabColor = color; doc.version++; }, () => { doc.tabColor = was; doc.version++; }, { undo: () => doc, redo: () => doc });
+  }
+
+  /** Protect a sheet from renaming and deleting (or stop protecting it). */
+  setProtected(doc: Doc, on: boolean) {
+    if (doc.protected === on) return;
+    this.sheetStep(on ? "Protect sheet" : "Unprotect sheet", () => { doc.protected = on; doc.version++; }, () => { doc.protected = !on; doc.version++; }, { undo: () => doc, redo: () => doc });
   }
 
   /** After a sheet is added or removed, or names change, formulas pointing at them change. */
@@ -1461,15 +1638,24 @@ export class Book {
 
   /** Changes whenever anything in the file changes (for AutoSave). */
   get token(): string {
-    return this.sheets.map((s) => `${s.sheetName}:${s.version}`).join("|") + `|${this.structureDirty}`;
+    return `${this.historyVersion}|` + this.sheets.map((s) => `${s.sheetName}:${s.version}`).join("|");
   }
 
+  /** Unsaved changes: the history has moved since the last save, or something outside it changed. */
   get dirty(): boolean {
-    return this.structureDirty || this.sheets.some((s) => s.dirty);
+    const top = this.undoStack.length ? this.undoStack[this.undoStack.length - 1] : null;
+    return this.dirtyOverride || top !== this.savedAt || this.sheets.some((s) => s.dirtyOverride);
+  }
+
+  /** Mark as changed without an undo step (e.g. a recovered copy, which isn't on disk yet). */
+  markDirty() {
+    this.dirtyOverride = true;
+    this.historyVersion++;
   }
 
   markSaved() {
-    this.structureDirty = false;
+    this.savedAt = this.undoStack.length ? this.undoStack[this.undoStack.length - 1] : null;
+    this.dirtyOverride = false;
     for (const s of this.sheets) s.markSaved();
   }
 

@@ -58,9 +58,9 @@ eq(doc.raw(1,2), "=A2*2", "undo both");
 eq(doc.dirty, true, "dirty");
 doc.undo();
 eq(doc.dirty, false, "clean after full undo");
+doc.redo();
 doc.setFilter(1, new Set(["a"]));
 eq(Array.from(doc.view!), [0,1,3], "filter");
-doc.redo();
 eq(doc.toText(false), "h1,h2,\r\n2,b,=A2*2\r\n1,a,\r\n10,c,\r\n", "toText keeps ragged as rectangle");
 
 // Number formats

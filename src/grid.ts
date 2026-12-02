@@ -44,6 +44,8 @@ export interface GridHooks {
   /** Paste values only, read straight from the clipboard (when no paste event came). */
   /** Ctrl+Shift+V when no paste event follows: paste without formatting another way. */
   onPastePlain?(): void;
+  /** Undo or redo changed another sheet of the file: show it. */
+  onShowSheet?(doc: Doc): void;
 }
 
 type Drag =
@@ -2622,39 +2624,42 @@ export class Grid {
       }
     }
     const after: Sel = { ar: s.r0, ac: s.c0, fr: s.r0 + h - 1, fc: s.c0 + w - 1 };
-    if (cut) {
-      // Empty the cut cells first (except where the paste lands), all in one undo step.
-      const landing = new Set(cells.map((x) => x.r * 65536 + x.c));
-      const clears: CellSet[] = [];
-      cut.rows.forEach((r) => { for (let j = 0; j < (cut.raw[0]?.length ?? 0); j++) if (!landing.has(r * 65536 + cut.c + j)) clears.push({ r, c: cut.c + j, v: "", style: 0 }); });
-      const cw = cut.raw[0]?.length ?? 0;
-      const moved = fill || cut.cols || h !== cut.rows.length || w !== cw ? undefined
-        : movedBlock(cut.rows, Array.from({ length: h }, (_, i) => d.dataRow(s.r0 + i)), cut.c, s.c0, cw);
-      d.setCells([...clears, ...cells], "Move cells", after, moved);
-      lastCopy = null; // as in Excel, a cut pastes once
-    } else d.setCells(cells, mode === "normal" ? "Paste" : "Paste special", after);
-    if (internal && (mode === "normal" || mode === "format")) {
-      // Whole columns (or rows) bring their widths (heights) when pasted onto
-      // whole columns, or into the first cell of one, as in Excel.
-      const single = s.r0 === s.r1 && s.c0 === s.c1;
-      if (internal.widths && (this.isWholeCols(s) || (single && s.r0 === 0))) {
-        const before = new Map(d.widths);
-        internal.widths.forEach((w, j) => d.widths.set(s.c0 + j, w));
-        d.remeasureAll();
-        d.commitWidths(before, "Paste column widths");
-        const cols = internal.widths.map((_, j) => s.c0 + j);
-        const hide = new Set((internal.hiddenCols ?? []).map((j) => s.c0 + j));
-        if (cols.some((c) => d.hidden.has(c) !== hide.has(c))) {
-          d.setColumnsHidden(cols.filter((c) => !hide.has(c)), false);
-          if (hide.size) d.setColumnsHidden([...hide], true);
+    // Cells, column widths, hidden columns and row heights: one undo step.
+    d.book.transaction(cut ? "Move cells" : mode === "normal" ? "Paste" : "Paste special", () => {
+      if (cut) {
+        // Empty the cut cells first (except where the paste lands), all in one undo step.
+        const landing = new Set(cells.map((x) => x.r * 65536 + x.c));
+        const clears: CellSet[] = [];
+        cut.rows.forEach((r) => { for (let j = 0; j < (cut.raw[0]?.length ?? 0); j++) if (!landing.has(r * 65536 + cut.c + j)) clears.push({ r, c: cut.c + j, v: "", style: 0 }); });
+        const cw = cut.raw[0]?.length ?? 0;
+        const moved = fill || cut.cols || h !== cut.rows.length || w !== cw ? undefined
+          : movedBlock(cut.rows, Array.from({ length: h }, (_, i) => d.dataRow(s.r0 + i)), cut.c, s.c0, cw);
+        d.setCells([...clears, ...cells], "Move cells", after, moved);
+        lastCopy = null; // as in Excel, a cut pastes once
+      } else d.setCells(cells, mode === "normal" ? "Paste" : "Paste special", after);
+      if (internal && (mode === "normal" || mode === "format")) {
+        // Whole columns (or rows) bring their widths (heights) when pasted onto
+        // whole columns, or into the first cell of one, as in Excel.
+        const single = s.r0 === s.r1 && s.c0 === s.c1;
+        if (internal.widths && (this.isWholeCols(s) || (single && s.r0 === 0))) {
+          const before = new Map(d.widths);
+          internal.widths.forEach((w, j) => d.widths.set(s.c0 + j, w));
+          d.remeasureAll();
+          d.commitWidths(before, "Paste column widths");
+          const cols = internal.widths.map((_, j) => s.c0 + j);
+          const hide = new Set((internal.hiddenCols ?? []).map((j) => s.c0 + j));
+          if (cols.some((c) => d.hidden.has(c) !== hide.has(c))) {
+            d.setColumnsHidden(cols.filter((c) => !hide.has(c)), false);
+            if (hide.size) d.setColumnsHidden([...hide], true);
+          }
+        }
+        if (internal.heights && (this.isWholeRows(s) || (single && s.c0 === 0))) {
+          const byH = new Map<number | null, number[]>();
+          internal.heights.forEach((hgt, i) => { const k = hgt ?? null; byH.set(k, [...(byH.get(k) ?? []), d.dataRow(s.r0 + i)]); });
+          for (const [hgt, rs] of byH) d.setRowHeights(rs, hgt, "Paste row heights");
         }
       }
-      if (internal.heights && (this.isWholeRows(s) || (single && s.c0 === 0))) {
-        const byH = new Map<number | null, number[]>();
-        internal.heights.forEach((hgt, i) => { const k = hgt ?? null; byH.set(k, [...(byH.get(k) ?? []), d.dataRow(s.r0 + i)]); });
-        for (const [hgt, rs] of byH) d.setRowHeights(rs, hgt, "Paste row heights");
-      }
-    }
+    });
     this.select(after, false);
     this.hooks.onChange();
   }
@@ -2807,8 +2812,8 @@ export class Grid {
       switch (e.key.toLowerCase()) {
         case "a": this.selectAll(); break;
         case "d": this.fillDown(); break;
-        case "z": this.applyUndo(sh ? d.redo() : d.undo()); break;
-        case "y": this.applyUndo(d.redo()); break;
+        case "z": this.undoStep(sh); break;
+        case "y": this.undoStep(true); break;
         case " ": this.select({ ar: 0, ac: s.ac, fr: this.fullRow(), fc: s.fc }, false); break;
         default: handled = false;
       }
@@ -2817,6 +2822,21 @@ export class Grid {
       handled = true;
     }
     if (handled) e.preventDefault();
+  }
+
+  /**
+   * Undo (or redo) the file's last step. The history is per file, so the step
+   * may be on another sheet: that sheet is shown first, as in Excel.
+   */
+  undoStep(redo: boolean) {
+    const d = this.doc;
+    if (!d) return;
+    if (this.editing) this.commitEdit();
+    const res = redo ? d.book.redo() : d.book.undo();
+    if (!res) return;
+    if (res.doc !== this.doc) this.hooks.onShowSheet?.(res.doc);
+    if (res.sel) this.applyUndo(res.sel);
+    else { this.invalidate(); this.hooks.onChange(); }
   }
 
   applyUndo(sel: Sel | null) {

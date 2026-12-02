@@ -82,6 +82,7 @@ export class App {
       onDropdown: (r, c, x, y) => this.dropdownMenu(r, c, x, y),
       onPasteImage: (f) => this.insertImageFile(f, "over"),
       onPastePlain: () => this.clipboardPaste("plain"),
+      onShowSheet: (doc) => this.showSheet(doc),
     });
     this.objects = new ObjectLayer(this.grid, {
       doc: () => this.active,
@@ -402,7 +403,7 @@ export class App {
       if (!sh.widths.size) this.grid.autoFitInitial(sh);
       sh.remeasureAll();
     }
-    book.structureDirty = true; // recovered work counts as unsaved
+    book.markDirty(); // recovered work counts as unsaved
     const blank = this.active && !this.active.path && !this.active.book.dirty && this.active.rows.length === 0 ? this.active : null;
     if (blank) this.docs.splice(this.docs.indexOf(blank), 1, book.sheet);
     else this.docs.push(book.sheet);
@@ -622,9 +623,7 @@ export class App {
     if (!d) return;
     const book = d.book;
     const sheet = this.makeSheet(book, book.freshName());
-    book.sheets.splice(book.current + 1, 0, sheet);
-    book.structureDirty = true;
-    book.recalcAll();
+    book.addSheet(sheet, book.current + 1);
     this.showSheet(sheet);
   }
 
@@ -634,9 +633,7 @@ export class App {
     sheetFromData(copy, sheetToData(doc));
     copy.sheetName = book.freshName(`${doc.sheetName} copy`.replace(/\d+$/, "") + " ");
     copy.remeasureAll();
-    book.sheets.splice(book.sheets.indexOf(doc) + 1, 0, copy);
-    book.structureDirty = true;
-    book.recalcAll();
+    book.addSheet(copy, book.sheets.indexOf(doc) + 1, "Duplicate sheet");
     this.showSheet(copy);
   }
 
@@ -645,22 +642,15 @@ export class App {
     if (doc.protected) { toast(`"${doc.sheetName}" is protected — unprotect it first`); return; }
     if (book.sheets.length < 2) { toast("A file needs at least one sheet"); return; }
     if (doc.rows.length || doc.objects.length) {
-      // Enter cancels here: deleting a sheet can't be undone.
-      const ok = await modal(`Delete "${doc.sheetName}"?`, "This removes the sheet and everything on it. You can't undo this.", [
+      // Enter cancels here: the safe choice, though Undo brings the sheet back.
+      const ok = await modal(`Delete "${doc.sheetName}"?`, "This removes the sheet and everything on it. Undo brings it back.", [
         { label: "Delete", value: true, danger: true },
         { label: "Cancel", value: false, primary: true },
       ]);
       if (!ok) return;
     }
-    const i = book.sheets.indexOf(doc);
-    const shown = book.sheet;
-    book.sheets.splice(i, 1);
-    book.structureDirty = true;
-    book.recalcAll();
-    const next = book.sheets[Math.min(i, book.sheets.length - 1)];
-    // The sheet on screen keeps its place in the file's idea of "current".
-    book.current = Math.max(0, book.sheets.indexOf(shown === doc ? next : shown));
-    if (this.active === doc) this.showSheet(next);
+    book.deleteSheet(doc);
+    if (this.active === doc) this.showSheet(book.sheet);
     else this.render();
   }
 
@@ -668,9 +658,7 @@ export class App {
     const book = doc.book;
     const i = book.sheets.indexOf(doc), j = i + dir;
     if (j < 0 || j >= book.sheets.length) return;
-    [book.sheets[i], book.sheets[j]] = [book.sheets[j], book.sheets[i]];
-    book.current = book.sheets.indexOf(this.active!);
-    book.structureDirty = true;
+    book.moveSheet(i, j);
     this.render();
   }
 
@@ -730,8 +718,7 @@ export class App {
       { label: "Rename", disabled: locked, action: () => this.renameSheet(doc) },
       { label: "Change colour", action: () => this.tabColorPicker(doc, anchor) },
       { label: locked ? "Unprotect sheet" : "Protect sheet", action: () => {
-        doc.protected = !locked;
-        book.structureDirty = true;
+        book.setProtected(doc, !locked);
         this.render();
         toast(locked ? `"${doc.sheetName}" can be renamed and deleted again` : `"${doc.sheetName}" is protected from renaming and deleting`);
       } },
@@ -750,7 +737,7 @@ export class App {
     const theme = (document.documentElement.dataset.theme ?? "light") as "light" | "dark" | "dusk";
     const box = el("div", { class: "palette" });
     let close = () => {};
-    const pick = (v: string | undefined) => { doc.tabColor = v; doc.book.structureDirty = true; close(); this.render(); };
+    const pick = (v: string | undefined) => { doc.book.setTabColor(doc, v); close(); this.render(); };
     const reset = el("button", { class: "reset", text: "No colour" });
     reset.addEventListener("click", () => pick(undefined));
     box.append(reset);
@@ -849,12 +836,7 @@ export class App {
           els.forEach((t) => (t.style.transform = ""));
           tabs.classList.remove("reordering", "settling");
           tab.classList.remove("lifted");
-          if (to !== i) {
-            book.sheets.splice(i, 1);
-            book.sheets.splice(to, 0, s);
-            book.current = book.sheets.indexOf(this.active!);
-            book.structureDirty = true;
-          }
+          if (to !== i) book.moveSheet(i, to);
           this.render();
         };
         const up = () => {
@@ -1191,8 +1173,8 @@ export class App {
     this.zoomInput.addEventListener("blur", () => this.refreshToolbar());
 
     bar.append(
-      t("undo", toolButton({ icon: "undo", title: keys("Undo (Ctrl+Z)"), onClick: withDoc((d) => this.grid.applyUndo(d.undo())) })),
-      t("redo", toolButton({ icon: "redo", title: keys("Redo (Ctrl+Y)"), onClick: withDoc((d) => this.grid.applyUndo(d.redo())) })),
+      t("undo", toolButton({ icon: "undo", title: keys("Undo (Ctrl+Z)"), onClick: withDoc(() => this.grid.undoStep(false)) })),
+      t("redo", toolButton({ icon: "redo", title: keys("Redo (Ctrl+Y)"), onClick: withDoc(() => this.grid.undoStep(true)) })),
       zoomBox,
       divider(), ...f.numbers,
       divider(), ...f.font,

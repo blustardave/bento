@@ -58,14 +58,15 @@ function run(seedIn: number, mode: Mode): { ok: true; ops: number } | { ok: fals
         return out.join("|") + (d.hiddenRows.has(row) ? "#H" : "") + (d.manualHeight(r) ? "#h" + d.manualHeight(r) : "");
       });
       while (rows.length && rows[rows.length - 1] === "") rows.pop();
-      return { name: d.sheetName, rows, merges: d.merges, g: [d.gridRows, d.gridCols], obj: d.objects, w: [...d.widths].sort(), hid: [...d.hidden].sort() };
+      return { name: d.sheetName, rows, merges: d.merges, g: [d.gridRows, d.gridCols], obj: d.objects, w: [...d.widths].sort(), hid: [...d.hidden].sort(),
+        tab: d.tabColor ?? null, prot: d.protected, filt: [...d.filters].map(([k, v]) => [k, [...v].sort()]).sort() };
     }),
   });
 
   const log: string[] = [];
   const op = (d: Doc) => {
     const R = Math.max(d.rows.length, 2), C = Math.max(d.cols, 2);
-    switch (ri(mode === "two" ? 17 : 16)) {
+    switch (ri(mode === "two" ? 21 : 18)) {
       case 0: { const cells = []; for (let i = 0; i < 3; i++) cells.push({ r: ri(R + 2), c: ri(C + 1), v: rnd() < 0.3 ? `=B${1 + ri(R)}*2` : String(ri(50)) }); log.push("setCells " + JSON.stringify(cells)); d.setCells(cells); break; }
       case 1: { const cells = [{ r: ri(R), c: ri(C) }, { r: ri(R), c: ri(C) }]; log.push("format " + JSON.stringify(cells)); d.format(cells, (s) => ({ ...s, b: !s.b })); break; }
       case 2: { const at = ri(R + 1), n = 1 + ri(2), like = rnd() < 0.5 ? ri(R) : undefined; log.push(`insertRows ${at} ${n} ${like}`); d.insertRows(at, n, like); break; }
@@ -88,20 +89,25 @@ function run(seedIn: number, mode: Mode): { ok: true; ops: number } | { ok: fals
       case 13: { const cs = [ri(C)]; const hide = rnd() < 0.7; log.push(`setColumnsHidden ${cs} ${hide}`); d.setColumnsHidden(cs, hide); break; }
       case 14: { const before = new Map(d.widths); d.widths.set(ri(C), 50 + ri(100)); log.push("commitWidths"); d.commitWidths(before); break; }
       case 15: { const before = d.snapshotObjects(); d.objects.push({ id: "o" + ri(1000), kind: "shape", shape: "rect", r: ri(R), c: ri(C), dx: 0, dy: 0, w: 10, h: 10 } as (typeof d.objects)[number]); log.push("commitObjects"); d.commitObjects(before); break; }
-      case 16: { const nm = "X" + ri(3); const ref = `S1!$A$${1 + ri(5)}`; log.push(`changeNames ${nm} ${ref}`); d.changeNames((m) => m.set(nm, { name: nm, ref })); break; }
+      case 16: { const c = ri(C); const vals = rnd() < 0.3 ? null : new Set([String(ri(100))]); log.push(`setFilter ${c} ${vals ? [...vals] : null}`); d.setFilter(c, vals); break; }
+      case 17: { const on = rnd() < 0.5; log.push(`setTabColor ${on}`); book.setTabColor(d, on ? "@red" : undefined); break; }
+      case 18: { const nm = "X" + ri(3); const ref = `S1!$A$${1 + ri(5)}`; log.push(`changeNames ${nm} ${ref}`); d.changeNames((m) => m.set(nm, { name: nm, ref })); break; }
+      // Renaming sheets: formulas on both sheets name each other, so these rewrite them.
+      case 19: { const to = d.sheetName.endsWith("x") ? d.sheetName.slice(0, -1) : d.sheetName + "x"; log.push(`renameSheet ${d.sheetName} to ${to}`); book.renameSheet(d, to); break; }
+      case 20: { log.push("moveSheet 0 1"); book.moveSheet(0, 1); break; }
     }
   };
 
-  const depth = (d: Doc) => (d as unknown as { undoStack: unknown[] }).undoStack.length;
-  const who: Doc[] = [];
+  // One undo history for the whole file: undo and redo go through the book.
+  const steps: Doc[] = [];
   const states = [snap()];
   for (let i = 0; i < OPS; i++) {
     const d = mode === "two" && rnd() >= 0.7 ? s2 : s1;
-    const before = depth(d);
+    const before = book.historyLength;
     try { op(d); } catch (e) { return { ok: false, detail: `threw during ${log[log.length - 1]}: ${e}` }; }
-    if (depth(d) === before) { log.pop(); continue; }
+    if (book.historyLength === before) { log.pop(); continue; }
     log[log.length - 1] = (d === s1 ? "S1." : "S2.") + log[log.length - 1];
-    who.push(d);
+    steps.push(d);
     states.push(snap());
   }
   const trail = (i: number, want = "") => {
@@ -117,15 +123,15 @@ function run(seedIn: number, mode: Mode): { ok: true; ops: number } | { ok: fals
     if (JSON.stringify(got.names) !== JSON.stringify(exp.names)) diff.push(`names: got ${JSON.stringify(got.names)} exp ${JSON.stringify(exp.names)}`);
     return "\n  edits:\n    " + log.slice(0, i + 1).join("\n    ") + "\n  differs:\n    " + diff.join("\n    ");
   };
-  for (let i = who.length - 1; i >= 0; i--) {
-    try { who[i].undo(); } catch (e) { return { ok: false, detail: `undo threw at #${i} ${log[i]}: ${e}` }; }
+  for (let i = steps.length - 1; i >= 0; i--) {
+    try { book.undo(); } catch (e) { return { ok: false, detail: `undo threw at #${i} ${log[i]}: ${e}` }; }
     if (snap() !== states[i]) return { ok: false, detail: `undo of #${i} ${log[i]} doesn't restore the book${trail(i, states[i])}` };
   }
-  for (let i = 0; i < who.length; i++) {
-    try { who[i].redo(); } catch (e) { return { ok: false, detail: `redo threw at #${i} ${log[i]}: ${e}` }; }
+  for (let i = 0; i < steps.length; i++) {
+    try { book.redo(); } catch (e) { return { ok: false, detail: `redo threw at #${i} ${log[i]}: ${e}` }; }
     if (snap() !== states[i + 1]) return { ok: false, detail: `redo of #${i} ${log[i]} doesn't match the original edit${trail(i, states[i + 1])}` };
   }
-  return { ok: true, ops: who.length };
+  return { ok: true, ops: steps.length };
 }
 
 let totalOps = 0;
