@@ -1,7 +1,7 @@
 import { Delimiter, LineEnding, serialize } from "./csv";
 import { Encoding } from "./encoding";
 import { isErr } from "./fcore";
-import { Engine, offsetFormula, remapFormula, renameNameInFormula, renameSheetInFormula, shiftFormula } from "./formula";
+import { Engine, moveRefsFormula, offsetFormula, remapFormula, renameNameInFormula, renameSheetInFormula, shiftFormula } from "./formula";
 import { Style, isEmptyStyle, styleKey, textSerial } from "./format";
 import { maxOf, parseNum, pushAll } from "./util";
 
@@ -246,7 +246,8 @@ export class Doc {
 
   /** Rows shown in the grid (includes spare empty rows when unfiltered). */
   displayRows(): number {
-    if (this.view) return this.view.length;
+    // Filtered or with hidden rows, the spare empty rows below the data still follow.
+    if (this.view) return this.view.length + Math.max(0, this.gridRows - this.rows.length);
     return Math.max(this.gridRows, this.rows.length);
   }
 
@@ -385,7 +386,12 @@ export class Doc {
   /* ------------------------------ edits ------------------------------ */
 
   /** Set many cells' values and/or styles (data coordinates) as one undoable step. */
-  setCells(cells: CellSet[], label = "Edit", selAfter?: Sel) {
+  /**
+   * Change cells as one undo step. `moved`: these edits move a block of cells
+   * (cut and paste, or drag) from `from` by (dr, dc) in data rows, so
+   * formulas anywhere that point into the block follow it, in the same step.
+   */
+  setCells(cells: CellSet[], label = "Edit", selAfter?: Sel, moved?: { from: Rect; dr: number; dc: number }) {
     const changes: FullChange[] = [];
     for (const { r, c, v, style } of cells) {
       const ch: FullChange = { r, c };
@@ -397,23 +403,30 @@ export class Doc {
     if (!changes.length) return;
     const remeasure = () => this.remeasure(changes.filter((ch) =>
       ch.sa !== undefined || this.styleId(ch.r, ch.c) !== 0 || ch.va?.includes("\n") || ch.vb?.includes("\n")).map((ch) => ch.r));
+    const grown = this.growth();
+    let fx: CellChange[] = [];
     this.push({
       label,
       selBefore: { ...this.sel },
       selAfter,
       run: () => {
+        grown.begin();
         for (const ch of changes) {
           if (ch.va !== undefined) this.put(ch.r, ch.c, ch.va);
           if (ch.sa !== undefined) this.putStyle(ch.r, ch.c, ch.sa);
         }
+        grown.end();
+        if (moved) fx = this.moveRefs(moved.from, moved.dr, moved.dc);
         remeasure();
       },
       undo: () => {
+        if (fx.length) { this.restore(fx); fx = []; }
         for (let i = changes.length - 1; i >= 0; i--) {
           const ch = changes[i];
           if (ch.vb !== undefined) this.put(ch.r, ch.c, ch.vb);
           if (ch.sb !== undefined) this.putStyle(ch.r, ch.c, ch.sb);
         }
+        grown.shrink();
         remeasure();
       },
     });
@@ -598,6 +611,32 @@ export class Doc {
     return row ? this.manualHeights.get(row) : undefined;
   }
 
+  /**
+   * Rows a step adds at the end of the sheet (typing below the data, say).
+   * Formatting, heights and hidden flags are keyed by the row itself, so when
+   * the step is redone it must add back the very same rows, not new ones, or
+   * later steps (redone after it) would change rows that are no longer there.
+   * Call begin() and end() around the change in the step's run().
+   */
+  private growth() {
+    let start = -1;
+    let added: string[][] = [];
+    return {
+      begin: () => {
+        if (start < 0) { start = this.rows.length; return; }
+        // Redo: put back the rows added the first time, where they were.
+        if (this.rows.length < start) return;
+        for (let k = this.rows.length - start; k < added.length; k++) this.rows.push(added[k]);
+      },
+      end: () => { if (!added.length && this.rows.length > start) added = this.rows.slice(start); },
+      /** Undo: take the added rows away again, if they're still the last ones. */
+      shrink: () => {
+        if (start < 0 || !added.length || this.rows.length !== start + added.length) return;
+        if (added.every((row, k) => this.rows[start + k] === row)) this.rows = this.rows.slice(0, start);
+      },
+    };
+  }
+
   private putManual(row: string[], h: number | undefined) {
     const had = this.manualHeights.has(row);
     if (h === undefined) { if (had) { this.manualHeights.delete(row); this.manualCount--; } }
@@ -607,14 +646,21 @@ export class Doc {
   /** Set (or with null, clear) the height of some data rows, as one undo step. */
   setRowHeights(rows: number[], h: number | null, label = "Resize rows") {
     const last = maxOf(rows, -1);
-    while (this.rows.length <= last) this.rows.push(new Array(this.cols).fill(""));
-    const targets = rows.map((r) => this.rows[r]);
-    const before = targets.map((row) => this.manualHeights.get(row));
+    const grown = this.growth();
+    let targets: string[][] = [];
+    let before: (number | undefined)[] = [];
     this.push({
       label,
       selBefore: { ...this.sel },
-      run: () => { for (const row of targets) this.putManual(row, h ?? undefined); this.version++; },
-      undo: () => { targets.forEach((row, i) => this.putManual(row, before[i])); this.version++; },
+      run: () => {
+        grown.begin();
+        while (this.rows.length <= last) this.rows.push(new Array(this.cols).fill(""));
+        grown.end();
+        if (!targets.length) { targets = rows.map((r) => this.rows[r]); before = targets.map((row) => this.manualHeights.get(row)); }
+        for (const row of targets) this.putManual(row, h ?? undefined);
+        this.version++;
+      },
+      undo: () => { targets.forEach((row, i) => this.putManual(row, before[i])); grown.shrink(); this.version++; },
     });
   }
 
@@ -766,6 +812,27 @@ export class Doc {
     return out;
   }
 
+  /** Point references into a moved block at its new place, on every sheet and in names. */
+  private moveRefs(from: Rect, dr: number, dc: number): CellChange[] {
+    const out: CellChange[] = [];
+    const local = { local: true, sheet: this.sheetName };
+    this.rows.forEach((row, r) => {
+      for (let c = 0; c < row.length; c++) {
+        const v = row[c];
+        if (v.charCodeAt(0) !== 61) continue;
+        const nv = moveRefsFormula(v, from, dr, dc, local);
+        if (nv !== v) { out.push({ r, c, before: v, after: nv }); row[c] = nv; }
+      }
+    });
+    this.forOtherFormulas((doc, r, c, v) => {
+      const nv = moveRefsFormula(v, from, dr, dc, { local: false, sheet: this.sheetName });
+      if (nv !== v) { out.push({ r, c, before: v, after: nv, doc }); doc.rows[r][c] = nv; }
+    });
+    this.book.rewriteNames((ref) => moveRefsFormula("=" + ref, from, dr, dc, { local: false, sheet: this.sheetName }).slice(1));
+    this.engine.structureChanged();
+    return out;
+  }
+
   /** Visit formulas on the other sheets that mention a sheet name. */
   private forOtherFormulas(f: (doc: Doc, r: number, c: number, v: string) => void) {
     for (const doc of this.book.sheets) {
@@ -827,9 +894,11 @@ export class Doc {
       this.hidden = new Set([...this.hidden].map(map));
       this.filters = new Map([...this.filters].map(([k, v]) => [map(k), v]));
     } else {
-      while (this.rows.length < end) this.rows.push(new Array(this.cols).fill(""));
-      const block = this.rows.splice(from, n);
-      this.rows = [...this.rows.slice(0, to), ...block, ...this.rows.slice(to)];
+      // A new array: undo steps keep the old one, so it mustn't change under them.
+      const rows = this.rows.slice();
+      while (rows.length < end) rows.push(new Array(this.cols).fill(""));
+      const block = rows.splice(from, n);
+      this.rows = [...rows.slice(0, to), ...block, ...rows.slice(to)];
     }
     const local = { local: true, sheet: this.sheetName };
     for (const row of this.rows) for (let c = 0; c < row.length; c++) {
@@ -850,12 +919,21 @@ export class Doc {
   /** Record a move that has already been shown live (state is back at the start). */
   moveBlock(axis: "row" | "col", from: number, n: number, to: number, selAfter: Sel) {
     if (from === to) return;
+    const grown = this.growth();
     this.push({
       label: axis === "col" ? "Move columns" : "Move rows",
       selBefore: { ...this.sel },
       selAfter,
-      run: () => this.applyMove(axis, from, n, to),
-      undo: () => this.applyMove(axis, to, n, from),
+      run: () => {
+        // Moving rows past the end adds empty rows: the same ones each time it's redone.
+        if (axis === "row") {
+          grown.begin();
+          while (this.rows.length < Math.max(from, to) + n) this.rows.push(new Array(this.cols).fill(""));
+          grown.end();
+        }
+        this.applyMove(axis, from, n, to);
+      },
+      undo: () => { this.applyMove(axis, to, n, from); if (axis === "row") grown.shrink(); },
     });
   }
 
@@ -893,16 +971,29 @@ export class Doc {
     // the very same rows again.
     let fresh: string[][] | null = null;
     let padding: string[][] | null = null;
+    // Below the data with nothing to copy, the sheet just gets longer: no rows
+    // are added, so undo mustn't take any away.
+    let inserted: boolean | null = null; // decided on the first run, the same on redo
+    let oldGridRows = 0;
+    let oldMerges: Rect[] = [];
     this.push({
       label: "Insert rows",
       selBefore: { ...this.sel },
       run: () => {
         before = this.rows;
+        oldGridRows = this.gridRows;
+        oldMerges = this.merges;
         this.gridRows = Math.max(this.gridRows, this.rows.length) + n;
         const src = like !== undefined ? this.rows[like] : undefined;
         const srcStyle = src ? this.rowStyles.get(src) : undefined;
         const srcHeight = src ? this.manualHeights.get(src) : undefined;
-        if (at >= this.rows.length && !srcStyle && srcHeight === undefined && !fresh) { fx = []; return; } // below the data: the sheet just gets longer
+        inserted ??= !(at >= this.rows.length && !srcStyle && srcHeight === undefined);
+        if (!inserted) {
+          // Formulas pointing below here still move down with the rows.
+          fx = this.shiftFormulas("row", at, n);
+          this.merges = this.merges.map((m) => m.r0 >= at ? { ...m, r0: m.r0 + n, r1: m.r1 + n } : m);
+          return;
+        }
         if (at > this.rows.length) {
           padding ??= Array.from({ length: at - this.rows.length }, () => [] as string[]);
           this.rows = [...this.rows, ...padding];
@@ -922,7 +1013,13 @@ export class Doc {
         this.merges = this.merges.map((m) => m.r0 >= at ? { ...m, r0: m.r0 + n, r1: m.r1 + n } : m.r1 >= at ? { ...m, r1: m.r1 + n } : m);
         this.refreshView();
       },
-      undo: () => { this.restore(fx); if (this.rows !== before) { this.rows = before; this.keepRows -= n; } },
+      undo: () => {
+        this.restore(fx);
+        this.gridRows = oldGridRows;
+        this.merges = oldMerges;
+        if (inserted) { this.rows = before; this.keepRows -= n; this.recountHeights(); }
+        this.refreshView();
+      },
     });
   }
 
@@ -950,6 +1047,7 @@ export class Doc {
           return i - lo;
         });
         this.keepRows = Math.max(0, this.keepRows - idx.length);
+        this.recountHeights();
         // Shift formula refs one contiguous block at a time, from the bottom up.
         fx = [];
         let i = 0;
@@ -963,8 +1061,23 @@ export class Doc {
         }
         this.refreshView();
       },
-      undo: () => { this.restore(fx); this.rows = before; this.keepRows += idx.length; },
+      undo: () => { this.restore(fx); this.rows = before; this.keepRows += idx.length; this.recountHeights(); this.refreshView(); },
     });
+  }
+
+  /**
+   * Recount the rows with their own height (wrapped text, or set by hand)
+   * after rows were removed: the counts are kept per row, and while either is
+   * above zero the grid takes its slower path for rows of different heights.
+   */
+  private recountHeights() {
+    let tall = 0, manual = 0;
+    for (const row of this.rows) {
+      if (this.rowHeights.has(row)) tall++;
+      if (this.manualHeights.has(row)) manual++;
+    }
+    this.tallRows = tall;
+    this.manualCount = manual;
   }
 
   /** Insert n columns at `at`; with `like`, they take that column's formatting and width. */

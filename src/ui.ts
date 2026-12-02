@@ -182,6 +182,44 @@ export function showMenu(items: MenuItem[], x: number, y: number, onClose?: () =
   openMenu = { close };
 }
 
+let dialogCount = 0;
+
+/**
+ * Keyboard for a dialog `box`: Escape cancels; Enter presses the focused
+ * button, or does `onEnter` (the main button) from anywhere else (not in a
+ * multi-line text box); Tab and Shift+Tab stay inside the dialog. Other keys
+ * don't reach the sheet behind. Also marks the box as a modal dialog for
+ * screen readers. Returns the listener to add with capture.
+ */
+export function dialogKeys(box: HTMLElement, onEnter: () => void, onEscape: () => void): (e: KeyboardEvent) => void {
+  box.setAttribute("aria-modal", "true");
+  const h = box.querySelector("h3");
+  if (h) { h.id ||= `dialog-title-${++dialogCount}`; box.setAttribute("aria-labelledby", h.id); }
+  return (e: KeyboardEvent) => {
+    const t = document.activeElement as HTMLElement | null;
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onEscape(); return; }
+    if (e.key === "Enter") {
+      if (t?.tagName === "TEXTAREA" && box.contains(t)) { e.stopPropagation(); return; }
+      e.preventDefault();
+      e.stopPropagation();
+      if (t instanceof HTMLButtonElement && box.contains(t)) t.click();
+      else onEnter();
+      return;
+    }
+    if (e.key === "Tab") {
+      const items = [...box.querySelectorAll<HTMLElement>("button, input, select, textarea, [tabindex]:not([tabindex='-1'])")]
+        .filter((x) => !(x as HTMLButtonElement).disabled && x.offsetParent !== null);
+      if (items.length) {
+        const i = t ? items.indexOf(t) : -1;
+        const next = i < 0 ? items[0] : items[(i + (e.shiftKey ? -1 : 1) + items.length) % items.length];
+        e.preventDefault();
+        next.focus();
+      }
+    }
+    e.stopPropagation();
+  };
+}
+
 /** `aside` puts a button on the far left, apart from the others (e.g. "Don't save"). */
 export interface ModalButton<T> { label: string; value: T; primary?: boolean; danger?: boolean; aside?: boolean }
 
@@ -200,11 +238,7 @@ export function modal<T>(title: string, message: string, buttons: ModalButton<T>
       if (b.primary) primary = btn;
       foot.append(btn);
     }
-    function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done(null); }
-      else if (e.key === "Enter" && primary) { e.preventDefault(); e.stopPropagation(); primary.click(); }
-      else e.stopPropagation();
-    }
+    const onKey = dialogKeys(box, () => primary?.click(), () => done(null));
     function done(v: T | null) {
       scrim.remove();
       window.removeEventListener("keydown", onKey, true);
@@ -275,11 +309,7 @@ export function formDialog(title: string, body: HTMLElement, okLabel: string, on
   cancel.addEventListener("click", close);
   ok.addEventListener("click", submit);
   scrim.addEventListener("pointerdown", (e) => { if (e.target === scrim) close(); });
-  function onKey(e: KeyboardEvent) {
-    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
-    else if (e.key === "Enter" && (e.target as HTMLElement).tagName !== "TEXTAREA") { e.preventDefault(); e.stopPropagation(); submit(); }
-    else e.stopPropagation();
-  }
+  const onKey = dialogKeys(box, submit, close);
   window.addEventListener("keydown", onKey, true);
   document.body.append(scrim);
   return close;

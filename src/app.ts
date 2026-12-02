@@ -14,7 +14,7 @@ import {
   FileRef, forgetRecent, isNotAllowed, isTauri, launchFiles, noteRecent, onFileDrop, onOpenFiles, pickFiles, pickSavePath, readFile,
   recentFiles, windowControls, writeFile,
 } from "./native";
-import { MenuItem, closeMenus, formDialog, modal, showMenu, toast } from "./ui";
+import { MenuItem, closeMenus, dialogKeys, formDialog, modal, showMenu, toast } from "./ui";
 import { ToolButton, divider, grow, icon, toolButton } from "./toolbar";
 import { ZOOMS } from "./grid";
 import { AutoSaver, RecoveredFile, autoSaveEnabled } from "./autosave";
@@ -25,7 +25,7 @@ import { ObjectLayer, SHAPES } from "./objects";
 import { CHART_TYPES, chartData, dataRegion, parseRange, rangeText } from "./chart";
 import type { ChartObject, ChartType, ShapeObject, ShapeType, SheetObject } from "./doc";
 import { appVersion, initUpdater } from "./updater";
-import { basename, cellName, clamp, colIndex, colName, el, formatInt, formatStat, maxOf, nextFrame, parseNum } from "./util";
+import { MAX_COLS, basename, cellName, clamp, colIndex, colName, el, formatInt, formatStat, maxOf, nextFrame, parseNum } from "./util";
 import { cmdKey, isAltGr, isMac, keys, localiseTitles, osName } from "./platform";
 import { WheelZoom } from "./wheelzoom";
 
@@ -281,6 +281,9 @@ export class App {
       doc.loading = p.progress;
       this.renderLoading();
       await nextFrame();
+    }
+    if (p.rows.some((row) => row.length > MAX_COLS)) {
+      throw new Error(`${ref.name} has more than ${formatInt(MAX_COLS)} columns, which is more than Bento can open. Nothing in the file was changed.`);
     }
     doc.load(p.rows);
     doc.csvLoaded();
@@ -575,10 +578,7 @@ export class App {
       );
       const scrim = el("div", { class: "scrim" }, box);
       const done = (v: Parameters<typeof resolve>[0]) => { scrim.remove(); window.removeEventListener("keydown", onKey, true); this.grid.focus(); resolve(v); };
-      const onKey = (e: KeyboardEvent) => {
-        if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done(null); }
-        else if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); ok.click(); }
-      };
+      const onKey = dialogKeys(box, () => ok.click(), () => done(null));
       ok.addEventListener("click", () => {
         const e = enc.sel.value;
         done({
@@ -653,10 +653,13 @@ export class App {
       if (!ok) return;
     }
     const i = book.sheets.indexOf(doc);
+    const shown = book.sheet;
     book.sheets.splice(i, 1);
     book.structureDirty = true;
     book.recalcAll();
     const next = book.sheets[Math.min(i, book.sheets.length - 1)];
+    // The sheet on screen keeps its place in the file's idea of "current".
+    book.current = Math.max(0, book.sheets.indexOf(shown === doc ? next : shown));
     if (this.active === doc) this.showSheet(next);
     else this.render();
   }
@@ -1282,7 +1285,6 @@ export class App {
     if (count > 5_000_000) { toast("That selection is too big to format in one go", true); return; }
     const cells: { r: number; c: number }[] = [];
     for (const s of rects) for (let r = s.r0; r <= s.r1; r++) {
-      if (d.view && r >= d.view.length) break;
       const dr = d.dataRow(r);
       for (let c = s.c0; c <= s.c1; c++) cells.push({ r: dr, c });
     }
@@ -2051,7 +2053,6 @@ export class App {
       const r1 = this.grid.isWholeCols(rect) ? Math.max(rect.r0, Math.min(rect.r1, Math.max(d.rows.length, 100) - 1)) : rect.r1;
       if ((r1 - rect.r0 + 1) * (rect.c1 - rect.c0 + 1) > 200_000) { toast("That's too many cells for checkboxes", true); return; }
       for (let r = rect.r0; r <= r1; r++) {
-        if (d.view && r >= d.view.length) break;
         const dr = d.dataRow(r);
         for (let c = rect.c0; c <= rect.c1; c++) {
           const id = d.styleId(dr, c);

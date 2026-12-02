@@ -1,7 +1,7 @@
 /* The grid's editing commands: copy, cut, paste, fill, move, clear (AUDIT.md T3, C4, D4).
  * Grid draws on a canvas; jsdom has no canvas, so a stub context stands in for it. */
 import "./dom";
-import { eq, knownBug, done } from "./assert";
+import { eq, ok, done } from "./assert";
 
 const g = globalThis as Record<string, unknown>;
 const win = window as unknown as Record<string, unknown> & { HTMLCanvasElement: { prototype: { getContext: unknown } } };
@@ -62,9 +62,39 @@ const col = (d: DocT, c: number) => d.rows.map((r) => r[c] ?? "");
   d.sel = { ar: 0, ac: 3, fr: 0, fc: 3 };
   grid.paste(t2!);
   eq([d.raw(0, 0), d.raw(1, 0), d.raw(0, 3), d.raw(1, 3)], ["", "", "1", "2"], "cut and paste moves the values");
-  knownBug("D4", d.raw(0, 1), "=D1*2", "a formula pointing at cut cells follows them");
+  eq(d.raw(0, 1), "=D1*2", "a formula pointing at cut cells follows them");
   d.undo();
-  eq([d.raw(0, 0), d.raw(1, 0), d.raw(0, 3)], ["1", "2", ""], "cut and paste undoes in one step");
+  eq([d.raw(0, 0), d.raw(1, 0), d.raw(0, 3), d.raw(0, 1)], ["1", "2", "", "=A1*2"], "cut and paste undoes in one step, formulas included");
+  d.redo();
+  eq(d.raw(0, 1), "=D1*2", "and redoes");
+
+  /* Formulas follow moved cells (D4). */
+  {
+    const { moveRefsFormula } = require("../src/formula") as typeof import("../src/formula");
+    const R = { r0: 0, c0: 0, r1: 2, c1: 0 }; // A1:A3 moved 1 down, 3 right (to D2:D4)
+    eq(moveRefsFormula("=A1+$A$2+B1", R, 1, 3), "=D2+$D$3+B1", "single references inside the block move, $ or not");
+    eq(moveRefsFormula("=SUM(A1:A3)", R, 1, 3), "=SUM(D2:D4)", "a range inside the block moves");
+    eq(moveRefsFormula("=SUM(A1:A5)", R, 1, 3), "=SUM(A1:A5)", "a range sticking out of the block stays");
+    eq(moveRefsFormula("=SUM(A:A)+Other!A1", R, 1, 3), "=SUM(A:A)+Other!A1", "whole columns and other sheets' cells stay");
+    eq(moveRefsFormula("=== see A1 ===", R, 1, 3), "=== see A1 ===", "text that isn't a formula stays");
+
+    d = mk([["1", "=A1*2", "=SUM(A1:A2)"], ["2", "", ""]]);
+    await grid.moveCells({ r0: 0, c0: 0, r1: 1, c1: 0 }, { r0: 0, c0: 3, r1: 1, c1: 3 }, false);
+    eq([d.raw(0, 1), d.raw(0, 2), d.display(0, 2)], ["=D1*2", "=SUM(D1:D2)", "3"], "a drag-move updates formulas pointing at the moved cells");
+    d.undo();
+    eq([d.raw(0, 1), d.raw(0, 2)], ["=A1*2", "=SUM(A1:A2)"], "and undo puts them back");
+
+    const b = new Book("b", null);
+    const one = new Doc("b", null, b); one.sheetName = "Sheet1"; b.sheets.push(one);
+    const two = new Doc("b", null, b); two.sheetName = "Sheet2"; b.sheets.push(two);
+    one.load([["5"]]); two.load([["=Sheet1!A1+1"]]);
+    one.loading = null; grid.setDoc(one);
+    one.sel = { ar: 0, ac: 0, fr: 0, fc: 0 };
+    const t3 = grid.copy(true);
+    one.sel = { ar: 2, ac: 2, fr: 2, fc: 2 };
+    grid.paste(t3!);
+    eq([two.raw(0, 0), two.display(0, 0)], ["=Sheet1!C3+1", "6"], "a formula on another sheet follows a cut and paste");
+  }
 
   /* Text from another app (tab-separated, quoted newlines). */
   d = mk([]);
@@ -108,8 +138,13 @@ const col = (d: DocT, c: number) => d.rows.map((r) => r[c] ?? "");
   d = mk([["x"], ["x"], ["y"], [""]]);
   d.format([{ r: 0, c: 0 }, { r: 1, c: 0 }, { r: 2, c: 0 }], (s) => ({ ...s, b: true }));
   await grid.moveCells({ r0: 0, c0: 0, r1: 2, c1: 0 }, { r0: 1, c0: 0, r1: 3, c1: 0 }, false);
-  knownBug("C4", col(d, 0), ["", "x", "x", "y"], "moving a block onto an overlapping spot keeps every value");
-  knownBug("C4", [1, 2, 3].map((r) => !!d.style(r, 0).b), [true, true, true], "moving a block onto an overlapping spot keeps bold");
+  eq(col(d, 0), ["", "x", "x", "y"], "moving a block onto an overlapping spot keeps every value");
+  eq([1, 2, 3].map((r) => !!d.style(r, 0).b), [true, true, true], "moving a block onto an overlapping spot keeps bold");
+  d.undo();
+  eq([col(d, 0), [0, 1, 2].map((r) => !!d.style(r, 0).b)], [["x", "x", "y", ""], [true, true, true]], "an overlapping move undoes in one step");
+  d = mk([["a", "b", "c", ""]]);
+  await grid.moveCells({ r0: 0, c0: 0, r1: 0, c1: 2 }, { r0: 0, c0: 1, r1: 0, c1: 3 }, false);
+  eq(d.rows[0], ["", "a", "b", "c"], "moving a block sideways onto itself keeps every value");
 
   /* ---- Deselecting ---- */
   {
@@ -150,6 +185,25 @@ const col = (d: DocT, c: number) => d.rows.map((r) => r[c] ?? "");
     grid.select({ ar: 2, ac: 2, fr: 2, fc: 2 }, false);
     gg.startRemoval("cell", ...at(2, 2), false);
     eq(d.sel, { ar: 2, ac: 2, fr: 2, fc: 2 }, "taking out the only selected cell leaves it selected (there's always a cell)");
+  }
+
+  /* Hidden rows and filters keep the spare rows below the data (D6). */
+  {
+    d = mk([["a"], ["b"]]);
+    d.setRowsHidden([1], true);
+    eq(d.displayRows(), 999, "hiding a row keeps the empty rows below the data (1,000 rows, one hidden)");
+    d.sel = { ar: 0, ac: 1, fr: 0, fc: 1 };
+    grid.paste(Array.from({ length: 10 }, (_, i) => "p" + i).join("\r\n"));
+    eq(d.rows.map((r) => r[1] ?? "").filter(Boolean).length, 10, "pasting 10 rows into a sheet with a hidden row writes all 10");
+    eq(d.raw(1, 1), "", "and skips the hidden row");
+
+    d = mk([["k"], ["x"], ["y"]]);
+    d.frozenRows = 1;
+    d.setFilter(0, new Set(["x"]));
+    eq(d.displayRows(), 999, "filtering keeps the empty rows below the data (one row filtered out)");
+    d.sel = { ar: 3, ac: 0, fr: 3, fc: 0 };
+    grid.paste("below");
+    eq(d.rows.length >= 4 && d.rows.some((r) => r[0] === "below"), true, "typing below a filtered list works");
   }
 
   done("GRID");

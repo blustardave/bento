@@ -12,6 +12,7 @@ import { Encoding } from "./encoding";
 import { Style } from "./format";
 import { cleanImages, cleanObjects, cleanStyle, safeColor } from "./sanitize";
 import { validName } from "./fcore";
+import { MAX_COLS } from "./util";
 
 export const BENTO_VERSION = 2;
 
@@ -153,7 +154,7 @@ export function sheetToData(doc: Doc): SheetData {
 
 // Formulas key cells as row * 65,536 + column, so that's the column limit.
 // Rows have no real limit; the cell cap keeps a crafted file from using up memory.
-const MAX_ROW = 100_000_000, MAX_COL = 65_536, MAX_CELLS = 150_000_000;
+const MAX_ROW = 100_000_000, MAX_COL = MAX_COLS, MAX_CELLS = 150_000_000;
 const isIndex = (v: unknown, max: number): v is number => Number.isInteger(v) && (v as number) >= 0 && (v as number) < max;
 const DELIMS = new Set<Delimiter>([",", ";", "\t", "|"]);
 const ENCODINGS = new Set<Encoding>(["utf-8", "utf-16le", "utf-16be", "windows-1252"]);

@@ -3,9 +3,7 @@
  *
  * Two runs: "one sheet" keeps all edits and formulas on a single sheet; "two sheets"
  * mixes edits across sheets with cross-sheet formulas and named ranges.
- * Seeds listed in KNOWN_BAD fail today because of C3 (insertRows) and D5 (row heights
- * and hidden flags lost on redo; it can show up a few steps after the edit at fault). When a fix makes one
- * pass, the run says so; move that seed out of KNOWN_BAD.
+ * List a seed in KNOWN_BAD (with the AUDIT.md finding) only while a known bug breaks it.
  *
  * To look into one seed, with the edits that led up to it and what differs:
  *   FUZZ_SEED=12 node scripts/test.mjs undofuzz
@@ -14,12 +12,9 @@ import "./dom";
 import { Doc, Book } from "../src/doc";
 import { eq, ok, knownBug, done } from "./assert";
 
-const SEEDS = 60;
+const SEEDS = 300;
 const OPS = 40;
-const KNOWN_BAD: Record<"one" | "two", number[]> = {
-  one: [2, 6, 12, 13, 23, 24, 29, 36, 44, 47, 49, 53, 54],
-  two: [10, 16, 19, 23, 24, 45],
-};
+const KNOWN_BAD: Record<"one" | "two", number[]> = { one: [], two: [] };
 const ONLY_SEED: number | null = process.env.FUZZ_SEED ? Number(process.env.FUZZ_SEED) : null;
 const VERBOSE = ONLY_SEED !== null;
 

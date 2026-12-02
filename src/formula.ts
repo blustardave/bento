@@ -10,7 +10,7 @@ import {
 } from "./fcore";
 import type { Ctx } from "./functions";
 import { FUNCS } from "./library";
-import { colName, pushAll } from "./util";
+import { MAX_COLS, colName, pushAll } from "./util";
 
 export { FErr, formatNumber };
 export type { Val };
@@ -34,7 +34,7 @@ export interface Host {
 export interface Rect { r: number; c: number; h: number; w: number }
 export interface RefInfo { sheet?: string; r1: number; c1: number; r2: number; c2: number; s: number; e: number }
 
-const KEY = 65536;
+const KEY = MAX_COLS;
 const MAX_SPILL = 2_000_000;
 
 /**
@@ -833,6 +833,40 @@ export function offsetFormula(src: string, dr: number, dc: number): string {
     const r1 = t.a1 ? t.r1 : t.r1 + dr, r2 = t.a2 ? t.r2 : t.r2 + dr;
     return r1 < 0 || r2 < 0 ? "#REF!" : prefix + (t.a1 ? "$" : "") + (r1 + 1) + ":" + (t.a2 ? "$" : "") + (r2 + 1);
   });
+}
+
+/**
+ * Rewrite references after a block of cells was moved (cut and paste, or
+ * drag): a reference into `from` moves by (dr, dc), $ or not, as in Excel.
+ * A range follows only if it lies entirely inside the block; whole-column and
+ * whole-row references stay put.
+ */
+export function moveRefsFormula(src: string, from: { r0: number; c0: number; r1: number; c1: number }, dr: number, dc: number, scope: Scope = LOCAL): string {
+  if (!isFormulaText(src) || (dr === 0 && dc === 0)) return src;
+  let toks: ReturnType<typeof tokenize>;
+  try { toks = tokenize(src.slice(1)); } catch { return src; }
+  const body = src.slice(1);
+  const inside = (r: number, c: number) => r >= from.r0 && r <= from.r1 && c >= from.c0 && c <= from.c1;
+  type CellTok = { r: number; c: number; ra: boolean; ca: boolean; s: number; e: number; sh?: string; shs?: number };
+  const text = (t: CellTok, prefix: string) => prefix + (t.ca ? "$" : "") + colName(t.c + dc) + (t.ra ? "$" : "") + (t.r + dr + 1);
+  const prefixOf = (t: CellTok) => (t.shs !== undefined ? body.slice(t.shs, body.indexOf("!", t.shs) + 1) : "");
+  let out = "", last = 0;
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i];
+    if (t.t !== "ref" || !applies(t.sh, scope)) continue;
+    const colon = toks[i + 1], b = toks[i + 2];
+    // A1:B5 is two references joined by ":".
+    if (colon?.t === "op" && colon.v === ":" && b?.t === "ref" && b.sh === undefined) {
+      if (inside(t.r, t.c) && inside(b.r, b.c)) {
+        out += body.slice(last, t.s) + text(t, prefixOf(t)) + ":" + text(b, "");
+        last = b.e;
+      }
+      i += 2;
+      continue;
+    }
+    if (inside(t.r, t.c)) { out += body.slice(last, t.s) + text(t, prefixOf(t)); last = t.e; }
+  }
+  return last ? "=" + out + body.slice(last) : src;
 }
 
 /** Point references at a renamed sheet. */

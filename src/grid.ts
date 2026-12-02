@@ -5,7 +5,7 @@ import { Engine, offsetFormula } from "./formula";
 import { shortenNumber, tokenize, type Tok } from "./fcore";
 import { fillValues } from "./fill";
 import { DEFAULT_FONT, DEFAULT_SIZE, Style, Theme, applyNumFmt, ptToPx, resolveColor } from "./format";
-import { clamp, colName, maxOf, parseNum, pushAll } from "./util";
+import { MAX_COLS, clamp, colName, maxOf, parseNum, pushAll } from "./util";
 
 const BASE_ROW_H = 22;
 const BASE_HEAD_H = 24;
@@ -126,6 +126,19 @@ export function rangesGrid(rects: Rect[]): { rows: number[]; cols: number[] } | 
  */
 const CLIP_TYPE = "application/x-bento-clip";
 let copyCount = 0;
+
+/**
+ * A block of cells moved from data rows `from` to data rows `to` (same
+ * length), columns c0.. to c1.., `w` wide: as a rectangle plus a shift, or
+ * undefined if either side isn't a run of consecutive rows (hidden or
+ * filtered rows in between), when there's no single shift to apply.
+ */
+export function movedBlock(from: number[], to: number[], c0: number, c1: number, w: number): { from: Rect; dr: number; dc: number } | undefined {
+  if (!from.length || from.length !== to.length || w <= 0) return undefined;
+  for (let i = 1; i < from.length; i++) if (from[i] !== from[0] + i || to[i] !== to[0] + i) return undefined;
+  if (to[0] < 0) return undefined;
+  return { from: { r0: from[0], r1: from[from.length - 1], c0, c1: c0 + w - 1 }, dr: to[0] - from[0], dc: c1 - c0 };
+}
 
 /** Same clipboard text, whatever the line endings and trailing newline. */
 export function sameClipText(a: string, b: string): boolean {
@@ -2025,7 +2038,7 @@ export class Grid {
     }
     const h = src.r1 - src.r0 + 1, w = src.c1 - src.c0 + 1;
     const inSrc = (r: number, c: number) => !copy && r >= src.r0 && r <= src.r1 && c >= src.c0 && c <= src.c1;
-    const lastDisp = d.view ? d.view.length - 1 : Infinity;
+    const lastDisp = d.displayRows() - 1;
     let conflict = false;
     for (let i = 0; i < h && !conflict; i++) {
       const tr = dst.r0 + i;
@@ -2041,7 +2054,8 @@ export class Grid {
       const sr = d.dataRow(src.r0 + i);
       for (let j = 0; j < w; j++) src2.push({ r: sr, c: src.c0 + j, v: d.raw(sr, src.c0 + j), style: d.styleId(sr, src.c0 + j) });
     }
-    if (!copy) for (const s of src2) cells.push({ r: s.r, c: s.c, v: "", style: 0 });
+    const writes: CellSet[] = [];
+    const landing = new Set<number>();
     for (let i = 0; i < h; i++) {
       const disp = dst.r0 + i;
       if (disp > lastDisp) break;
@@ -2051,10 +2065,19 @@ export class Grid {
         const tc = dst.c0 + j;
         // Copies shift relative references, like paste; moves keep formulas exactly as they were.
         const v = copy ? offsetFormula(s.v, tr - s.r, tc - s.c) : s.v;
-        cells.push({ r: tr, c: tc, v, style: s.style });
+        writes.push({ r: tr, c: tc, v, style: s.style });
+        landing.add(tr * 65536 + tc);
       }
     }
-    d.setCells(cells, copy ? "Copy cells" : "Move cells");
+    // Clear the old place, except where the block lands on itself: clearing
+    // those too would wipe what's just been written there.
+    if (!copy) for (const s of src2) if (!landing.has(s.r * 65536 + s.c)) cells.push({ r: s.r, c: s.c, v: "", style: 0 });
+    for (const w of writes) cells.push(w);
+    // Formulas pointing at moved cells follow them (as in Excel).
+    const moved = copy ? undefined : movedBlock(
+      Array.from({ length: h }, (_, i) => d.dataRow(src.r0 + i)),
+      Array.from({ length: h }, (_, i) => dst.r0 + i > lastDisp ? -1 : d.dataRow(dst.r0 + i)), src.c0, dst.c0, w);
+    d.setCells(cells, copy ? "Copy cells" : "Move cells", undefined, moved);
     const sel = d.sel;
     this.select({
       ar: sel.ar + (dst.r0 - src.r0), ac: sel.ac + (dst.c0 - src.c0),
@@ -2072,7 +2095,7 @@ export class Grid {
     if (!dx && !dy) { this.fillTarget = null; return; }
     const r = this.rowAt(clamp(y, this.hh, this.h - 1));
     const c = this.colAt(clamp(x, this.rowHeaderWidth(), this.w - 1));
-    const lastRow = this.doc!.view ? this.doc!.view.length - 1 : this.doc!.displayRows() - 1;
+    const lastRow = this.doc!.displayRows() - 1;
     if (dy >= dx) {
       if (r > src.r1) this.fillTarget = { ...src, r1: Math.min(r, lastRow) };
       else if (r < src.r0) this.fillTarget = { ...src, r0: r };
@@ -2111,7 +2134,7 @@ export class Grid {
         let tr: number, tc: number;
         if (vertical) {
           const disp = backward ? src.r0 - 1 - k : src.r1 + 1 + k;
-          if (disp < 0 || (d.view && disp >= d.view.length)) continue;
+          if (disp < 0) continue;
           tr = d.dataRow(disp); tc = src.c0 + li;
         } else {
           const col = backward ? src.c0 - 1 - k : src.c1 + 1 + k;
@@ -2558,11 +2581,14 @@ export class Grid {
     // A single copied value pasted onto a bigger selection fills it.
     const fill = bh === 1 && bw === 1 && (s.r1 > s.r0 || s.c1 > s.c0);
     const h = fill ? s.r1 - s.r0 + 1 : bh;
-    const w = fill ? s.c1 - s.c0 + 1 : bw;
+    let w = fill ? s.c1 - s.c0 + 1 : bw;
+    if (s.c0 + w > MAX_COLS) {
+      w = MAX_COLS - s.c0;
+      this.hooks.onNotice?.(`A sheet can have at most ${MAX_COLS.toLocaleString()} columns: the columns past that weren't pasted`);
+    }
     const cells: CellSet[] = [];
     for (let i = 0; i < h; i++) {
       const disp = s.r0 + i;
-      if (d.view && disp >= d.view.length) break;
       const dr = d.dataRow(disp);
       for (let j = 0; j < w; j++) {
         let v = fill ? block[0][0] : block[i][j] ?? "";
@@ -2586,7 +2612,10 @@ export class Grid {
       const landing = new Set(cells.map((x) => x.r * 65536 + x.c));
       const clears: CellSet[] = [];
       cut.rows.forEach((r) => { for (let j = 0; j < (cut.raw[0]?.length ?? 0); j++) if (!landing.has(r * 65536 + cut.c + j)) clears.push({ r, c: cut.c + j, v: "", style: 0 }); });
-      d.setCells([...clears, ...cells], "Move cells", after);
+      const cw = cut.raw[0]?.length ?? 0;
+      const moved = fill || cut.cols || h !== cut.rows.length || w !== cw ? undefined
+        : movedBlock(cut.rows, Array.from({ length: h }, (_, i) => d.dataRow(s.r0 + i)), cut.c, s.c0, cw);
+      d.setCells([...clears, ...cells], "Move cells", after, moved);
       lastCopy = null; // as in Excel, a cut pastes once
     } else d.setCells(cells, mode === "normal" ? "Paste" : "Paste special", after);
     if (internal && (mode === "normal" || mode === "format")) {

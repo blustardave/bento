@@ -46,7 +46,43 @@ function twoSheets() {
   d.undo();
   eq(col().slice(0, 5), ["a", "b", "c", "d", "e"], "undoing the move puts it back");
   d.undo();
-  knownBug("C3", col().filter((v) => v !== ""), ["a", "b", "c", "d", "e"], "undoing the insert keeps every row");
+  eq(col().filter((v) => v !== ""), ["a", "b", "c", "d", "e"], "undoing the insert keeps every row");
+  d.redo(); d.redo();
+  eq(col().slice(0, 5), ["b", "c", "a", "d", "e"], "redoing both moves the row again");
+}
+
+/* Inserting rows below the data still moves formulas that point below it (C3). */
+{
+  const d = new Doc("t", null);
+  d.load([["1", "=A10"], ["2", ""]]);
+  d.insertRows(5, 2);
+  eq(d.raw(0, 1), "=A12", "a reference below the insert point moves down");
+  d.undo();
+  eq(d.raw(0, 1), "=A10", "and back on undo");
+}
+
+/* Redo keeps hidden rows, row heights and range renames on rows typed below the data (D5). */
+{
+  const d = new Doc("t", null);
+  d.load([["a"], ["b"]]);
+  d.insertRows(1, 1);
+  d.setCells([{ r: 9, c: 0, v: "typed" }]);
+  d.setRowsHidden([9], true);
+  d.setRowHeights([9], 50);
+  for (let i = 0; i < 4; i++) d.undo();
+  for (let i = 0; i < 4; i++) d.redo();
+  eq([d.raw(9, 0), d.rowMeta()], ["typed", { heights: [[9, 50]], hidden: [9] }], "row 10 is still typed in, hidden and 50 high after undo and redo");
+
+  const book = new Book("b", null);
+  const s = new Doc("b", null, book); book.sheets.push(s);
+  s.load([["1"], ["2"]]);
+  s.changeNames((m) => m.set("FOO", { name: "Foo", ref: "Sheet1!$A$1:$A$2" }));
+  s.insertRows(0, 1);
+  s.setCells([{ r: 5, c: 1, v: "=SUM(Foo)" }]);
+  s.renameName("Foo", "Bar", "Sheet1!$A$2:$A$3");
+  for (let i = 0; i < 3; i++) s.undo();
+  for (let i = 0; i < 3; i++) s.redo();
+  eq([s.raw(5, 1), s.display(5, 1)], ["=SUM(Bar)", "3"], "a range rename still applies to a formula typed below the data after undo and redo");
 }
 
 done("UNDO");

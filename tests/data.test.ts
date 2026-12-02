@@ -214,4 +214,16 @@ const sheets = () => {
   eq([s2.raw(0, 0), s2.raw(1, 0)], ["=Input!A1", "=== copied from Data!A1 ==="], "renaming a sheet leaves notes alone but updates formulas");
 }
 
+/* Deleting a row with its own height turns the variable-height drawing off again (D11). */
+{
+  const d = new Doc("t", null);
+  d.load([["a"], ["b"], ["c"]]);
+  d.setRowHeights([1], 50);
+  eq(d.anyTall, true, "a hand-set height makes rows vary");
+  d.deleteRows([1]);
+  eq(d.anyTall, false, "deleting that row makes them all the same again");
+  d.undo();
+  eq([d.anyTall, d.rowMeta().heights], [true, [[1, 50]]], "undo brings the row and its height back");
+}
+
 done("DATA");
