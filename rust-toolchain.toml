@@ -1,0 +1,6 @@
+# The Rust version every build uses (CI and local), so a new Rust release
+# can't change or break a build on its own. Update it on purpose.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

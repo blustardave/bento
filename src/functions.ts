@@ -414,11 +414,22 @@ def("SUMIFS", { min: 3, max: 255, args: "sum_range, range1, criterion1, [range2,
   for (let i = 0; i < m.h; i++) for (let j = 0; j < m.w; j++) if (m.hit(i, j)) { const v = at(a[0], i, j); if (isErr(v)) return v; if (typeof v === "number") s += v; }
   return s;
 } });
+/** The most cells a function may build in one array (as Excel's SEQUENCE limit). */
+export const MAX_ARRAY_CELLS = 1_000_000;
+/** The longest text a function may build (Excel's cell limit). */
+export const MAX_TEXT = 32_767;
+/** #CALC! for an empty size, #NUM! for one too big to build. */
+function tooBig(h: number, w: number): FErr | null {
+  const H = Math.floor(h), W = Math.floor(w);
+  if (H < 1 || W < 1) return ERR.calc;
+  return H * W > MAX_ARRAY_CELLS ? ERR.num : null;
+}
+
 def("SEQUENCE", { min: 1, max: 4, args: "rows, [columns], [start], [step]", desc: "A grid of numbers counting up, e.g. 1, 2, 3…", cat: "Array", spills: true, fn: (a) => {
   const h = N(a[0]), w = optN(a[1], 1), s = optN(a[2], 1), st = optN(a[3], 1);
   if (num(h, w, s, st)) return num(h, w, s, st)!;
   const H = Math.floor(h as number), W = Math.floor(w as number);
-  if (H < 1 || W < 1 || H * W > 1_000_000) return H < 1 || W < 1 ? ERR.calc : ERR.num;
+  if (H < 1 || W < 1 || H * W > MAX_ARRAY_CELLS) return H < 1 || W < 1 ? ERR.calc : ERR.num;
   const out: Val[][] = [];
   for (let i = 0; i < H; i++) { const row: number[] = []; for (let j = 0; j < W; j++) row.push((s as number) + (i * W + j) * (st as number)); out.push(row); }
   return arr(out);
@@ -426,6 +437,7 @@ def("SEQUENCE", { min: 1, max: 4, args: "rows, [columns], [start], [step]", desc
 def("RANDARRAY", { min: 0, max: 5, args: "[rows], [columns], [min], [max], [whole_numbers]", desc: "A grid of random numbers.", cat: "Array", spills: true, volatile: true, fn: (a) => {
   const h = optN(a[0], 1), w = optN(a[1], 1), lo = optN(a[2], 0), hi = optN(a[3], 1), whole = optB(a[4], false);
   if (num(h, w, lo, hi, whole)) return num(h, w, lo, hi, whole)!;
+  const big = tooBig(h as number, w as number); if (big) return big;
   const out: Val[][] = [];
   for (let i = 0; i < (h as number); i++) { const row: number[] = []; for (let j = 0; j < (w as number); j++) { const r = (lo as number) + Math.random() * ((hi as number) - (lo as number)); row.push(whole ? Math.floor((lo as number) + Math.random() * ((hi as number) - (lo as number) + 1)) : r); } out.push(row); }
   return arr(out);
@@ -819,7 +831,7 @@ txt("SUBSTITUTE", "text, search_for, replace_with, [occurrence]", "Replaces some
   return s.slice(0, idx) + r + s.slice(idx + (f as string).length);
 }, 3, 4);
 txt("REPLACE", "text, position, length, new_text", "Replaces part of some text by position.", (s, a) => { const p = N(a[1]), n = N(a[2]), t = S(a[3]); if (num(p, n, t)) return num(p, n, t)!; const i = Math.floor(p as number) - 1; return s.slice(0, i) + t + s.slice(i + Math.floor(n as number)); }, 4, 4);
-txt("REPT", "text, times", "Repeats some text.", (s, a) => { const n = N(a[1]); return isErr(n) ? n : n < 0 ? ERR.value : s.repeat(Math.floor(n)); }, 2, 2);
+txt("REPT", "text, times", "Repeats some text.", (s, a) => { const n = N(a[1]); return isErr(n) ? n : n < 0 || s.length * Math.floor(n) > MAX_TEXT ? ERR.value : s.repeat(Math.floor(n)); }, 2, 2);
 txt("EXACT", "text1, text2", "TRUE if two texts match exactly (case too).", (s, a) => { const t = S(a[1]); return isErr(t) ? t : s === t; }, 2, 2);
 txt("CODE", "text", "The character code of the first character.", (s) => s ? s.codePointAt(0)! : ERR.value);
 alias("UNICODE", "CODE");
@@ -1024,6 +1036,7 @@ def("BYROW", { min: 2, max: 2, args: "array, lambda(row)", desc: "Runs a LAMBDA 
 def("BYCOL", { min: 2, max: 2, args: "array, lambda(column)", desc: "Runs a LAMBDA on each column.", cat: "Lambda", spills: true, fn: (a, x) => { const l = lamOf(a[1]); if (isErr(l)) return l; return arr([transpose(toArr(a[0])).map((c) => asVal(x.call(l, [col(c)])))]); } });
 def("MAKEARRAY", { min: 3, max: 3, args: "rows, columns, lambda(row, column)", desc: "Builds an array cell by cell.", cat: "Lambda", spills: true, fn: (a, x) => {
   const h = N(a[0]), w = N(a[1]); if (num(h, w)) return num(h, w)!;
+  const big = tooBig(h as number, w as number); if (big) return big;
   const l = lamOf(a[2]); if (isErr(l)) return l;
   const out: Val[][] = [];
   for (let i = 1; i <= (h as number); i++) { const row: Val[] = []; for (let j = 1; j <= (w as number); j++) row.push(asVal(x.call(l, [i, j]))); out.push(row); }

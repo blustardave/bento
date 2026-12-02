@@ -4,7 +4,7 @@
 mod access;
 mod files;
 
-use access::Access;
+use access::{normalize, Access};
 use files::{file_args, percent_decode};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -18,15 +18,17 @@ const NOT_ALLOWED: &str = "Bento isn't allowed to use that file — open or save
 
 type AccessState = Mutex<Access>;
 
-fn check(state: &AccessState, path: &Path) -> Result<(), String> {
-    if state.lock().unwrap().allowed(path) { Ok(()) } else { Err(NOT_ALLOWED.into()) }
+/// The path to use for a file the page asked for, or an error if it may not.
+/// Always use the returned path: it's the one that was checked.
+fn check(state: &AccessState, path: &Path) -> Result<PathBuf, String> {
+    state.lock().unwrap().resolve(path).ok_or_else(|| NOT_ALLOWED.into())
 }
 
 /// Read a file and hand the raw bytes to the UI (decoding happens there).
 #[tauri::command]
 fn read_file(state: tauri::State<'_, AccessState>, path: String) -> Result<Response, String> {
-    check(&state, Path::new(&path))?;
-    std::fs::read(&path)
+    let real = check(&state, Path::new(&path))?;
+    std::fs::read(&real)
         .map(Response::new)
         .map_err(|e| format!("Couldn't open {}: {}", path, e))
 }
@@ -43,11 +45,11 @@ fn write_file(state: tauri::State<'_, AccessState>, request: Request<'_>) -> Res
         .and_then(|v| v.to_str().ok())
         .ok_or("Missing file path")?;
     let path = percent_decode(raw)?;
-    check(&state, Path::new(&path))?;
+    let real = check(&state, Path::new(&path))?;
     let InvokeBody::Raw(bytes) = request.body() else {
         return Err("Expected file contents".into());
     };
-    files::atomic_write(Path::new(&path), bytes).map_err(|e| format!("Couldn't save {}: {}", path, e))
+    files::atomic_write(&real, bytes).map_err(|e| format!("Couldn't save {}: {}", path, e))
 }
 
 /// Bento's private folder for crash-recovery copies (created if missing).
@@ -82,10 +84,14 @@ fn list_recovery(app: tauri::AppHandle) -> Result<Vec<String>, String> {
 /// recovery folder can be deleted.
 #[tauri::command]
 fn remove_file(state: tauri::State<'_, AccessState>, path: String) -> Result<(), String> {
-    if !state.lock().unwrap().in_recovery(Path::new(&path)) {
-        return Err(NOT_ALLOWED.into());
-    }
-    match std::fs::remove_file(&path) {
+    let real = {
+        let a = state.lock().unwrap();
+        match normalize(Path::new(&path)) {
+            Some(n) if a.in_recovery(&n) => n,
+            _ => return Err(NOT_ALLOWED.into()),
+        }
+    };
+    match std::fs::remove_file(&real) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e.to_string()),
@@ -186,16 +192,6 @@ fn forget_recent(app: tauri::AppHandle, state: tauri::State<'_, AccessState>, pa
     let mut a = state.lock().unwrap();
     a.forget_recent(Path::new(&path));
     save_recent(&app, &a);
-}
-
-/// One-time move of an older version's recent list (kept in the page) into ours.
-#[tauri::command]
-fn import_recent(app: tauri::AppHandle, state: tauri::State<'_, AccessState>, paths: Vec<String>) -> Vec<String> {
-    let mut a = state.lock().unwrap();
-    if a.import_recent(&paths) {
-        save_recent(&app, &a);
-    }
-    a.recent()
 }
 
 /// Restart after an update has been installed (on Windows the installer
@@ -444,7 +440,6 @@ fn main() {
             recent_files,
             note_recent,
             forget_recent,
-            import_recent,
             restart_app
         ])
         .build(tauri::generate_context!())

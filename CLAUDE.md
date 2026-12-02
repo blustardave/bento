@@ -20,7 +20,8 @@ Before calling a change done, run `npm test`, `npx tsc --noEmit` and (if Rust ch
 ## Release / CI
 
 - `check.yml`: every PR to `main` → npm test, npm run build, clippy, cargo test on Windows + macOS.
-- `build.yml`: every push to `main` → version is set to `0.1.<run_number>` (the `0.1.0` in the config files is a placeholder), Windows NSIS + universal macOS dmg are built, release stays a draft until both succeed, then goes live. The auto-updater (`src/updater.ts`, `tauri-plugin-updater`) reads `latest.json` from the latest GitHub release and needs the `TAURI_SIGNING_PRIVATE_KEY` secret.
+- Actions are pinned by commit SHA (Dependabot updates them); the Rust version is pinned in `rust-toolchain.toml`. Workflows default to read-only `permissions`.
+- `build.yml`: every push to `main` → waits for approval in the `release` environment (repo Settings → Environments: required reviewer), then the version is set to `0.1.<run_number>` in all three files by `scripts/set-version.mjs` (the `0.1.0` in the config files is a placeholder), both platforms run tests and clippy, Windows NSIS + universal macOS dmg are built, release stays a draft until both succeed, then goes live. The auto-updater (`src/updater.ts`, `tauri-plugin-updater`) reads `latest.json` from the latest GitHub release and needs the `TAURI_SIGNING_PRIVATE_KEY` secret.
 - Mac builds are ad-hoc signed (`signingIdentity: "-"`), not notarised.
 - Work lands on `main` through PRs (merge commits titled `Merge pull request #N: …`). Commit messages are plain-English sentences describing the behaviour change.
 
@@ -92,8 +93,9 @@ tests/*.test.ts          Standalone test scripts (see Tests)
 
 ### Rust side / security model — keep it intact
 - The page treats every opened file as **untrusted**. The Rust commands never accept arbitrary paths: `read_file`/`write_file` only work for paths in `Access` (`access.rs`) — granted by the Open/Save dialogs (`pick_open`/`pick_save`), drag-drop, OS launch/"Open with", single-instance hand-off, or the persisted recent list — plus files *directly* inside the app's `recovery/` folder. `remove_file` only works in the recovery folder.
-- Any new file-touching command must go through `check()` / `Access`. Any new IPC permission must be added to `capabilities/default.json`. Add a Rust test in `access.rs` for new rules.
+- Any new file-touching command must go through `check()` / `Access` and use the path `check()` returns (the tidied one that was checked), never the path as given. `capabilities/default.json` lists only the core permissions the page uses (no `core:default`): a new Tauri API call needs its permission added there. Add a Rust test in `access.rs` for new rules.
 - `write_file` takes raw bytes as the IPC body with the path percent-encoded in an `x-path` header and calls `files::atomic_write`: resolve symlinks to the real file, refuse read-only files, create `.<name>.<random>.bento-tmp` with `create_new` (never follows a planted link), fsync, rename. Text decoding/encoding happens in the page.
+- Formulas from an opened file can't freeze the app: arrays are capped at 1M cells (`MAX_ARRAY_CELLS`), text at 32,767 characters, LAMBDA calls per cell (`LAMBDA_BUDGET`, then #NUM!), and regex patterns with nested repetition are refused (`riskyPattern`, #VALUE!). A `.bento` unpacks to at most 400 MB.
 - `sanitize.ts` validates every field from a `.bento` (colours must be palette tokens or hex, images must be base64 `data:image/...`, ids/enums whitelisted, numbers clamped). When adding a stored field, add it to `SheetData` in `bento.ts`, clean it in `sheetFromData`/`sanitize.ts`, and add a case to `tests/security.test.ts`. `resolveColor` refuses non-hex strings because they end up in the page.
 - Strict CSP in `tauri.conf.json` (no inline scripts, `connect-src` only IPC). Don't add inline `<script>` or remote resources; fonts are bundled via `@fontsource`.
 - Bumping the `.bento` format: increment `BENTO_VERSION`, keep reading older versions; files newer than the app are refused with a message.

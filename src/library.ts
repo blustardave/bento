@@ -13,7 +13,7 @@ import {
 } from "./fcore";
 import {
   FUNCS, type Cat, type Ctx, type FnSpec,
-  N, S, given, optN, optB, num, numbers, def, alias, ymd, daysInMonth, addMonths, solve, transpose, flat1,
+  N, S, given, optN, optB, num, numbers, def, alias, ymd, daysInMonth, addMonths, solve, transpose, flat1, MAX_ARRAY_CELLS,
 } from "./functions";
 
 /* ------------------------------ Formula.js ------------------------------ */
@@ -430,7 +430,40 @@ def("VDB", { min: 5, max: 7, args: "cost, salvage, life, start_period, end_perio
 /* ------------------------------- text & web ------------------------------- */
 
 const flags = (caseArg: Any | undefined, extra = "") => { const c = optN(caseArg, 0); return isErr(c) ? c : (c === 1 ? "i" : "") + extra; };
-const regex = (p: string, f: string): RegExp | FErr => { try { return new RegExp(p, f + "u"); } catch { return ERR.value; } };
+/**
+ * A pattern the regex engine could take exponential time on: a quantifier
+ * (or an alternation) inside a group that is itself repeated, as in (a+)+,
+ * (a|a)* or (\w+\s?)*. JavaScript has no regex timeout and formulas run on the
+ * page's thread, so a file holding one of these could freeze the app; they
+ * give #VALUE! instead (as a "safe regex" check would refuse them).
+ */
+export function riskyPattern(p: string): boolean {
+  // For each open group: does it contain a quantifier or "|"?
+  const stack: boolean[] = [];
+  let inClass = false;
+  for (let i = 0; i < p.length; i++) {
+    const ch = p[i];
+    if (ch === "\\") { i++; continue; }
+    if (inClass) { if (ch === "]") inClass = false; continue; }
+    if (ch === "[") { inClass = true; continue; }
+    if (ch === "(") { stack.push(false); continue; }
+    const quant = ch === "*" || ch === "+" || ch === "{" || (ch === "?" && p[i - 1] !== "(");
+    if (ch === ")") {
+      const inner = stack.pop() ?? false;
+      const next = p[i + 1];
+      const repeated = next === "*" || next === "+" || (next === "{" && /^\{\d*,\d*\}|^\{\d{2,}\}/.test(p.slice(i + 1)));
+      if (inner && repeated) return true;
+      if (stack.length && (inner || repeated)) stack[stack.length - 1] = true;
+      continue;
+    }
+    if ((quant || ch === "|") && stack.length) stack[stack.length - 1] = true;
+  }
+  return false;
+}
+const regex = (p: string, f: string): RegExp | FErr => {
+  if (p.length > 1000 || riskyPattern(p)) return ERR.value;
+  try { return new RegExp(p, f + "u"); } catch { return ERR.value; }
+};
 def("REGEXTEST", { min: 2, max: 3, args: "text, pattern, [case_sensitivity]", desc: "TRUE if the text matches a regular expression.", cat: "Text", lift: [0], fn: (a) => {
   const t = S(a[0]), p = S(a[1]); const e = num(t, p); if (e) return e;
   const f = flags(a[2]); if (isErr(f)) return f;
@@ -481,6 +514,7 @@ def("EXPAND", { min: 2, max: 4, args: "array, rows, [columns], [pad_with]", desc
   const m = toArr(a[0]); const h = m.length, w = m[0]?.length ?? 0;
   const r = given(a[1]) ? N(a[1]) : h, c = optN(a[2], w); const e = num(r, c); if (e) return e;
   if ((r as number) < h || (c as number) < w) return ERR.value;
+  if ((r as number) * (c as number) > MAX_ARRAY_CELLS) return ERR.num;
   const pad: Val = given(a[3]) ? scalar(a[3]) : ERR.na;
   return arr(Array.from({ length: r as number }, (_, i) => Array.from({ length: c as number }, (_, j) => m[i]?.[j] ?? pad)));
 } });

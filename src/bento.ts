@@ -84,10 +84,33 @@ async function gzip(text: string): Promise<Uint8Array> {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-async function gunzip(bytes: Uint8Array): Promise<string> {
+/**
+ * The most a .bento may unpack to. Far more than any real sheet, but a tiny
+ * crafted file can unpack to gigabytes and take the app down with it.
+ */
+export const MAX_UNPACKED = 400 * 1024 * 1024;
+
+export async function gunzip(bytes: Uint8Array, limit = MAX_UNPACKED): Promise<string> {
   const stream = new Blob([bytes as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new DecompressionStream("gzip"));
-  return new Response(stream).text();
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  const parts: string[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > limit) {
+      await reader.cancel();
+      throw new TooBig();
+    }
+    parts.push(decoder.decode(value, { stream: true }));
+  }
+  parts.push(decoder.decode());
+  return parts.join("");
 }
+
+class TooBig extends Error {}
 
 /** Snapshot one sheet (also used to duplicate sheets). */
 export function sheetToData(doc: Doc): SheetData {
@@ -271,7 +294,8 @@ export async function decodeBento(bytes: Uint8Array, book: Book, makeSheet: (nam
   let raw: (BentoFileV2 & SheetData) | null;
   try {
     raw = JSON.parse(await gunzip(bytes));
-  } catch {
+  } catch (e) {
+    if (e instanceof TooBig) throw new Error("This sheet is too big for Bento to open. Nothing in the file was changed.");
     throw new Error("This doesn't look like a Bento sheet — the file may be damaged.");
   }
   if (!raw || raw.format !== "bento") throw new Error("This doesn't look like a Bento sheet.");

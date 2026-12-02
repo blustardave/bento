@@ -1,0 +1,8 @@
+# Keeps the pinned GitHub Actions (pinned by commit, see the workflows) up to
+# date with pull requests, so the pins don't go stale.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
