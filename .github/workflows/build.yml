@@ -135,6 +135,30 @@ jobs:
           cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
           cargo test --manifest-path src-tauri/Cargo.toml
 
+      # Sign with Bento's own (self-signed) certificate rather than ad hoc. An
+      # ad-hoc signature is new with every build, so macOS treated each update
+      # as a different app and forgot what you'd allowed it (Desktop folder
+      # access, asked again after every update). With the same certificate
+      # every time, it's the same app. (Tauri's own certificate import only
+      # takes Apple-issued certificates, so it goes in a keychain here and
+      # Tauri signs with it by name.)
+      - name: Load the Mac signing certificate
+        env:
+          CERT: ${{ secrets.MAC_SIGNING_CERT }}
+          CERT_PASSWORD: ${{ secrets.MAC_SIGNING_CERT_PASSWORD }}
+        run: |
+          if [ -z "$CERT" ]; then echo "::error::The MAC_SIGNING_CERT secret isn't set"; exit 1; fi
+          KC="$RUNNER_TEMP/bento-signing.keychain-db"
+          KCPW="$(openssl rand -hex 16)"
+          echo "$CERT" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KCPW" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KCPW" "$KC"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KCPW" "$KC" > /dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/cert.p12"
+
       # Adds the Mac files (and the Mac entries in latest.json) to the
       # draft release the Windows job just made…
       - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
@@ -142,10 +166,20 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: "Bento Self-Signed (blustardave)"
         with:
           releaseId: ${{ needs.build.outputs.releaseId }}
           includeUpdaterJson: true
           args: --target universal-apple-darwin
+
+      # Never publish an app that's back to an ad-hoc signature.
+      - name: Check the Mac app's signature
+        run: |
+          APP=src-tauri/target/universal-apple-darwin/release/bundle/macos/Bento.app
+          codesign --verify --deep --strict "$APP"
+          REQ="$(codesign -dr - "$APP" 2>&1)"
+          echo "$REQ"
+          echo "$REQ" | grep -q "certificate leaf" || { echo "::error::Bento.app isn't signed with Bento's certificate"; exit 1; }
 
       # …then publishes it, so both platforms go live together. If anything
       # above failed, the release stays a draft and no one is offered it.
