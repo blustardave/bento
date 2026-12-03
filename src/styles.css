@@ -161,7 +161,9 @@ input, textarea { font: inherit; color: inherit; }
   line-height: 1;
   /* A set width (not just a flex basis), or the strip sizes to the names. */
   width: 200px; flex: 0 1 auto;
-  min-width: 64px;
+  /* Small enough that a row of tabs shrinks rather than spilling over the
+     strip's edge, which would cut off the open tab's right-hand corner. */
+  min-width: 36px;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -183,6 +185,7 @@ input, textarea { font: inherit; color: inherit; }
 }
 .tab .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; line-height: 16px; height: 16px; }
 .tab.active .name { font-weight: 600; }
+.tab.active { min-width: 72px; }
 
 /* The thin line between tabs: gone next to the active tab or the hovered
    one, as the tab itself marks the edge there. */
@@ -954,7 +957,9 @@ input[type="checkbox"] { accent-color: var(--accent); margin: 0; }
 
 /* ---------------------------- status bar v2 ---------------------------- */
 
-#status { height: 34px; padding: 0 6px 0 4px; align-items: stretch; }
+/* The bottom 4px stay clear, under the open sheet tab (it hangs from the
+   sheet); everything else centres on the line the tab names sit on. */
+#status { height: 34px; padding: 0 6px 4px 4px; align-items: stretch; }
 #status-left, #status-right { align-self: stretch; }
 #status-right { align-items: center; }
 #status-left { gap: 1px; min-width: 0; flex: 1; }
@@ -984,7 +989,7 @@ input[type="checkbox"] { accent-color: var(--accent); margin: 0; }
 .sheet-tab {
   flex: none; position: relative;
   display: inline-flex; align-items: center; gap: 3px;
-  height: 22px; margin-top: 6px;
+  height: 22px; margin-top: 3px;
   padding: 0 6px 0 14px;
   border-radius: 8px;
   font: 600 13px var(--font-ui); line-height: 1;
@@ -996,13 +1001,13 @@ input[type="checkbox"] { accent-color: var(--accent); margin: 0; }
 .sheet-tab:not(.active):not(.coloured):hover { background: var(--tab-hover); color: var(--text); }
 .sheet-tab.coloured { background: var(--tab-bg); color: var(--text); }
 .sheet-tab.active {
-  background: var(--tab-bg, var(--bg)); color: var(--accent-text);
-  /* Up over the bar's top border, square at the top so it runs into the sheet. */
-  height: 29px; margin-top: -1px; padding-top: 7px;
+  background: var(--tab-bg, var(--bg)); color: var(--text);
+  /* Up over the bar's top border, square at the top so it runs into the
+     sheet; its name centred in it, on the same line as the other tabs'. */
+  height: 30px; margin-top: -1px;
   border-radius: 0 0 8px 8px;
   z-index: 1;
 }
-.sheet-tab.coloured.active { color: var(--text); }
 .sheet-tab::before, .sheet-tab:last-child::after {
   content: ""; position: absolute; top: 50%; width: 1px; height: 14px; margin-top: -7px;
   background: var(--line-strong);
