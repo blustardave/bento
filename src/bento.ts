@@ -317,13 +317,13 @@ export async function decodeBento(bytes: Uint8Array, book: Book, makeSheet: (nam
     raw = JSON.parse(await gunzip(bytes));
   } catch (e) {
     if (e instanceof TooBig) throw new Error("This sheet is too big for Bento to open. Nothing in the file was changed.");
-    throw new Error("This doesn't look like a Bento sheet — the file may be damaged.");
+    throw new Error("This doesn't look like a Bento file — the file may be damaged.");
   }
-  if (!raw || raw.format !== "bento") throw new Error("This doesn't look like a Bento sheet.");
+  if (!raw || raw.format !== "bento") throw new Error("This doesn't look like a Bento file.");
   if (raw.version > BENTO_VERSION) throw new Error("This file was made by a newer version of Bento. Update Bento to open it.");
   if (raw.kind === "page") {
     let doc;
-    try { doc = pageFromJSON(raw.page?.doc); } catch { throw new Error("This Bento page can't be read — the file may be damaged."); }
+    try { doc = pageFromJSON(raw.page?.doc); } catch { throw new Error("This Bento Words document can't be read — the file may be damaged."); }
     book.kind = "page";
     book.page = new PageModel(doc);
     book.sheets = [book.sheets[0]];
@@ -332,7 +332,7 @@ export async function decodeBento(bytes: Uint8Array, book: Book, makeSheet: (nam
   }
   const sheets: SheetData[] = (raw.version >= 2 && Array.isArray(raw.sheets) ? raw.sheets : [raw])
     .filter((s) => s && typeof s === "object").slice(0, 500);
-  if (!sheets.length) throw new Error("This Bento sheet has nothing in it — the file may be damaged.");
+  if (!sheets.length) throw new Error("This Bento Numbers file has nothing in it — the file may be damaged.");
   const first = book.sheets[0];
   book.sheets = [first];
   const taken = new Set<string>();

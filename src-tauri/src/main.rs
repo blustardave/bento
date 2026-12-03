@@ -379,8 +379,8 @@ fn mac_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         &quit,
     ])?;
     let file = Submenu::with_items(app, "File", true, &[
-        &cmd("new-sheet", "New Sheet", Some("CmdOrCtrl+N"))?,
-        &cmd("new-page", "New Page", Some("CmdOrCtrl+Shift+N"))?,
+        &cmd("new-sheet", "New Numbers", Some("CmdOrCtrl+N"))?,
+        &cmd("new-page", "New Words", Some("CmdOrCtrl+Shift+N"))?,
         &cmd("open", "Open…", Some("CmdOrCtrl+O"))?,
         &PredefinedMenuItem::separator(app)?,
         &cmd("save", "Save", Some("CmdOrCtrl+S"))?,

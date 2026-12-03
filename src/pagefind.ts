@@ -93,7 +93,7 @@ export class PageFind {
   private opts = { caseSensitive: false, whole: false };
 
   constructor(private view: () => EditorView | null) {
-    this.q = el("input", { class: "find-input", placeholder: "Find in page", spellcheck: "false" });
+    this.q = el("input", { class: "find-input", placeholder: "Find in document", spellcheck: "false" });
     this.rep = el("input", { class: "find-input", placeholder: "Replace with", spellcheck: "false" });
     this.count = el("span", { class: "count" });
     const iconBtn = (name: Parameters<typeof icon>[0], title: string) => el("button", { class: "find-icon", title }, icon(name, 18));

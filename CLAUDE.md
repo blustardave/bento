@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Bento is a desktop spreadsheet / CSV editor (Bento Sheets) and text editor (Bento Pages) for Windows and macOS: **Tauri 2** (Rust shell) around a **plain TypeScript** front end (no framework, no UI library) with a **canvas-drawn grid**. The README is the user-facing feature list; this file is for working on the code.
+Bento is a desktop spreadsheet / CSV editor (Bento Numbers) and document editor (Bento Words) for Windows and macOS: **Tauri 2** (Rust shell) around a **plain TypeScript** front end (no framework, no UI library) with a **canvas-drawn grid**. The README is the user-facing feature list; this file is for working on the code.
 
 ## Commands
 
@@ -76,7 +76,8 @@ tests/*.test.ts          Standalone test scripts (see Tests)
 - Structural edits (insert/delete/move rows/cols, rename sheet/name) must also rewrite formulas on **this and other sheets**, defined names, merges, chart ranges and object anchors — see `shiftFormulas`, `forOtherFormulas`, `book.rewriteNames`, `shiftObjects`.
 - `doc.version` bumps on every change; `book.token` (a history counter + sheet names and versions) is what AutoSave watches. `book.dirty` (and `doc.dirty`, which asks the book) = top of the file's history ≠ the step it was saved at, or a `dirtyOverride` on the book or a sheet.
 
-### Bento Pages (`pagemodel.ts`, `pages.ts`)
+### Bento Words (`pagemodel.ts`, `pages.ts`)
+- Naming: users see **Bento Numbers** (spreadsheets) and **Bento Words** (documents). The code still says sheet/page (`kind: "page"` in files, `pages.ts`, `isPage`), and must keep doing so in the file format.
 - A page file is a `Book` with `kind: "page"` and `book.page` (a `PageModel`: the ProseMirror state, plus `version`/`savedVersion` for unsaved changes and AutoSave's `token`). It still has one empty placeholder sheet, so code that expects a `Doc` behind every tab (App.docs, the grid) keeps working; `App.isPage(d)` tells them apart.
 - `App.syncMode()` (from `render()`) shows the page editor or the grid, toggles `#app.page-mode` (hides the grid and cell bar) and swaps the page's toolbar buttons into `#toolbar`. The window keydown handler only handles app-wide shortcuts while a page is open; the editor's keymap does the rest. Undo is ProseMirror's own history, per page.
 - File format: pages are written as version 3 (`kind: "page"`, `page.doc` = ProseMirror JSON); sheets are still written as version 2. Everything read goes through `pageFromJSON` (size/depth limits, the schema, attribute validation). The schema has no links, images or raw HTML; adding a node or mark that holds a URL or style needs a validator and a case in `tests/pages.test.ts`.

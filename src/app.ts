@@ -129,7 +129,7 @@ export class App {
         const pics = files.filter((f) => IMAGE_EXT.test(f.name));
         if (pics.length && this.active && pics.length === files.length) {
           // Pages can't hold pictures yet: don't drop them into the sheet hidden behind the page.
-          if (this.isPage()) { toast("Pictures can't go in pages yet"); return; }
+          if (this.isPage()) { toast("Pictures can't go in Words documents yet"); return; }
           for (const f of pics) this.insertImageRef(f);
           return;
         }
@@ -224,7 +224,7 @@ export class App {
     $("app").classList.toggle("page-mode", page);
     const bar = $("toolbar");
     bar.replaceChildren(...(page ? this.pages.toolbar() : this.sheetTools));
-    bar.setAttribute("aria-label", page ? "Page tools" : "Sheet tools");
+    bar.setAttribute("aria-label", page ? "Words tools" : "Numbers tools");
     bar.scrollLeft = 0;
     if (this.find.isOpen) this.find.close();
   }
@@ -318,7 +318,7 @@ export class App {
   /** A new, empty Bento page. */
   newPage() {
     this.untitledPages++;
-    const d = this.makeDoc(this.untitledPages === 1 ? "Untitled page.bento" : `Untitled page ${this.untitledPages}.bento`, null);
+    const d = this.makeDoc(this.untitledPages === 1 ? "Untitled words.bento" : `Untitled words ${this.untitledPages}.bento`, null);
     d.book.kind = "page";
     d.book.page = new PageModel();
     this.docs.push(d);
@@ -1106,7 +1106,7 @@ export class App {
     const path = book.path;
     const ext = (path ?? d.name).split(".").pop()!.toLowerCase();
     const page = this.isPage(d);
-    const kind = !path ? (page ? "New page" : "New sheet") : ext === "bento" ? (page ? "Bento page" : "Bento sheet") : ext === "csv" ? "CSV file" : ext === "tsv" || ext === "tab" ? "TSV file" : "Text file";
+    const kind = !path ? (page ? "New Words document" : "New Numbers document") : ext === "bento" ? (page ? "Bento Words" : "Bento Numbers") : ext === "csv" ? "CSV file" : ext === "tsv" || ext === "tab" ? "TSV file" : "Text file";
     const dir = path ? path.replace(/[\\/][^\\/]*$/, "").replace(/^(\/Users\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)(?=[\\/]|$)/, "~") : "";
     const where = path ? `${kind} · ${dir || "/"}` : "Not saved yet";
     const header = d.freezeHeader && d.rows.length ? 1 : 0;
@@ -1141,10 +1141,10 @@ export class App {
     if (!show) return;
     box.textContent = "";
     // The start screen is a bento box: the same three compartments as the
-    // logo. New page / New sheet take the tall one, Open the top right, and
+    // logo. New Numbers / New Words take the tall one, Open the top right, and
     // recent files (or a drop hint) the bottom right.
-    const newPage = el("button", { class: "opt page" }, "New page", el("kbd", { text: keys("Ctrl+Shift+N") }));
-    const newSheet = el("button", { class: "opt sheet" }, "New sheet", el("kbd", { text: keys("Ctrl+N") }));
+    const newPage = el("button", { class: "opt page" }, "New Words", el("kbd", { text: keys("Ctrl+Shift+N") }));
+    const newSheet = el("button", { class: "opt sheet" }, "New Numbers", el("kbd", { text: keys("Ctrl+N") }));
     newPage.addEventListener("click", () => this.newPage());
     newSheet.addEventListener("click", () => this.newDoc());
     const blank = el("div", { class: "bx create" },
@@ -1153,7 +1153,7 @@ export class App {
     // The picture follows the last option the pointer was on, and stays.
     newPage.addEventListener("pointerenter", () => blank.classList.add("show-page"));
     newSheet.addEventListener("pointerenter", () => blank.classList.remove("show-page"));
-    const open = el("button", { class: "bx open", title: "CSV, TSV or Bento sheet" },
+    const open = el("button", { class: "bx open", title: "CSV, TSV or Bento file" },
       el("span", { class: "t" }, "Open a file", el("kbd", { text: keys("Ctrl+O") })));
     open.addEventListener("click", () => this.openDialog());
     const recent = this.recent();
@@ -1603,8 +1603,8 @@ export class App {
     btn.classList.add("open");
     const recent = this.recent().filter((p) => !this.docs.some((x) => x.path === p)).slice(0, 5);
     const items: MenuItem[] = [
-      { label: "New sheet", key: keys("Ctrl+N"), action: () => this.newDoc() },
-      { label: "New page", key: keys("Ctrl+Shift+N"), action: () => this.newPage() },
+      { label: "New Numbers", key: keys("Ctrl+N"), action: () => this.newDoc() },
+      { label: "New Words", key: keys("Ctrl+Shift+N"), action: () => this.newPage() },
       { label: "Open…", key: keys("Ctrl+O"), action: () => this.openDialog() },
       ...(recent.length ? [{ heading: "Recent" } as MenuItem, ...recent.map((p) => ({ label: basename(p), action: () => this.open([{ name: basename(p), path: p }]) }))] : []),
       "sep",
@@ -1635,7 +1635,7 @@ export class App {
   }
 
   private async about() {
-    modal("Bento", `Version ${await appVersion()}\nSheets and pages, minimal and fast.\nUpdates install automatically.\nAutoSave is ${autoSaveEnabled() ? "on" : "off"} (Preferences).`, [{ label: "Close", value: true, primary: true }]);
+    modal("Bento", `Version ${await appVersion()}\nBento Numbers and Bento Words: spreadsheets and documents, minimal and fast.\nUpdates install automatically.\nAutoSave is ${autoSaveEnabled() ? "on" : "off"} (Preferences).`, [{ label: "Close", value: true, primary: true }]);
   }
 
   /** An item from the Mac menu bar (which takes the place of the logo menu there). */
@@ -1678,11 +1678,11 @@ export class App {
       const r = btn.getBoundingClientRect();
       btn.classList.add("open");
       showMenu([
-        { label: "New sheet", key: keys("Ctrl+N"), action: () => this.newDoc() },
-        { label: "New page", key: keys("Ctrl+Shift+N"), action: () => this.newPage() },
+        { label: "New Numbers", key: keys("Ctrl+N"), action: () => this.newDoc() },
+        { label: "New Words", key: keys("Ctrl+Shift+N"), action: () => this.newPage() },
       ], r.left, r.bottom + 4, () => btn.classList.remove("open"));
     };
-    btn.addEventListener("pointerenter", () => { btn.title = `New ${kind()} — hold for more`; });
+    btn.addEventListener("pointerenter", () => { btn.title = `New ${kind() === "page" ? "Words" : "Numbers"} — hold for more`; });
     btn.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
       held = false;
@@ -1871,14 +1871,14 @@ export class App {
         ["Delete rows or columns", keys("Ctrl+Alt+−")], ["Next sheet", keys("Ctrl+PgDn")], ["Previous sheet", keys("Ctrl+PgUp")],
         ["Tick checkboxes", "Space"], ["Open a dropdown", keys("Alt+↓")],
       ]],
-      ["Pages", [
+      ["Words", [
         ["Normal text", keys("Ctrl+Alt+0")], ["Heading 1–3", keys("Ctrl+Alt+1") + "–3"], ["Justify", keys("Ctrl+Shift+J")],
         ["Bulleted list", keys("Ctrl+Shift+8")], ["Numbered list", keys("Ctrl+Shift+7")], ["Checklist", keys("Ctrl+Shift+9")],
         ["Tick / untick", keys("Ctrl+Enter")], ["Indent / outdent", "Tab / ⇧Tab"], ["Strikethrough", keys("Ctrl+Shift+X")],
         ["Line break", "⇧Enter"],
       ]],
       ["Files & view", [
-        ["New sheet", keys("Ctrl+N")], ["New page", keys("Ctrl+Shift+N")], ["Open", keys("Ctrl+O")], ["Save", keys("Ctrl+S")], ["Save as", keys("Ctrl+Shift+S")], ["Export CSV", keys("Ctrl+E")],
+        ["New Numbers", keys("Ctrl+N")], ["New Words", keys("Ctrl+Shift+N")], ["Open", keys("Ctrl+O")], ["Save", keys("Ctrl+S")], ["Save as", keys("Ctrl+Shift+S")], ["Export CSV", keys("Ctrl+E")],
         ["Find", keys("Ctrl+F")], ["Find and replace", keys("Ctrl+H")], ["Next file", keys("Ctrl+Tab")], ["Close file", keys("Ctrl+W")],
         ["Zoom", keys("~Ctrl + scroll")], ["Show / hide the toolbar", keys("Ctrl+J")], ["Preferences", keys("Ctrl+,")],
       ]],

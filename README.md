@@ -1,6 +1,6 @@
 # Bento
 
-A minimal, fast spreadsheet and CSV editor for Windows and macOS, with light and dark modes.
+A minimal, fast spreadsheet, CSV and document editor for Windows and macOS, with light and dark modes: **Bento Numbers** for spreadsheets and **Bento Words** for documents.
 
 ## Install
 
@@ -15,7 +15,7 @@ Every push to `main` builds both installers (see `.github/workflows/build.yml`).
 
 ## Files
 
-- **`.bento`** is Bento's own format: it can hold several sheets (tabs along the bottom) and keeps the data plus formatting, formulas, column widths, the frozen header and filters. It's gzip-compressed JSON, often smaller than the CSV it came from. Saved `.bento` files save themselves as you work (AutoSave, which you can turn off in Preferences).
+- **`.bento`** is Bento's own format, for both kinds of file. A Numbers file can hold several sheets (tabs along the bottom) and keeps the data plus formatting, formulas, column widths, the frozen header and filters. It's gzip-compressed JSON, often smaller than the CSV it came from. Saved `.bento` files save themselves as you work (AutoSave, which you can turn off in Preferences).
 - **CSV/TSV** files open as normal (a heading row is spotted and frozen, so sorting and filtering leave it alone). **Ctrl+S** saves the CSV back in place with the separator, encoding and line endings it came with; if the sheet has things a CSV can't hold (formatting, charts, extra sheets…), Bento asks first and offers to save a `.bento` copy instead. **Export as CSV…** (Ctrl+E) writes a CSV copy, letting you pick the separator, encoding and line endings. AutoSave never overwrites a CSV.
 
 ## What it does
