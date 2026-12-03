@@ -76,7 +76,8 @@ const para = (text: string, attrs?: object) => ({ type: "paragraph", ...(attrs ?
   // ---- counts ----
   {
     const d = pageFromJSON({ type: "doc", content: [para("Hello there, world."), para("It's a test")] });
-    eq(pageCounts(d), { words: 6, chars: 30 }, "words and characters");
+    eq(pageCounts(d), { words: 6, chars: 30, noSpaces: 26, paras: 2 }, "words, characters and paragraphs");
+    eq(pageCounts(pageFromJSON({ type: "doc", content: [para("one"), { type: "paragraph" }, para("two")] })).paras, 2, "empty lines aren't paragraphs");
   }
 
   // ---- crafted and damaged files are refused, not half-opened ----

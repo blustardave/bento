@@ -8,8 +8,8 @@
  * a wide enough window, an outline lists its headings.
  */
 import "prosemirror-view/style/prosemirror.css";
-import { EditorState, Plugin, Selection, TextSelection, type Command, type Transaction } from "prosemirror-state";
-import { EditorView, Decoration, DecorationSet, type NodeView } from "prosemirror-view";
+import { EditorState, Selection, TextSelection, type Command, type Transaction } from "prosemirror-state";
+import { EditorView, type NodeView } from "prosemirror-view";
 import { history, undo, redo, undoDepth, redoDepth } from "prosemirror-history";
 import { keymap } from "prosemirror-keymap";
 import { baseKeymap, chainCommands, exitCode, setBlockType, toggleMark, wrapIn, lift } from "prosemirror-commands";
@@ -24,6 +24,9 @@ import { showMenu, showPopover } from "./ui";
 import { el } from "./util";
 import { keys } from "./platform";
 import { ZOOMS } from "./grid";
+
+/** New pages open a little zoomed out, so the whole width of the paper sits comfortably in the window. */
+const DEFAULT_ZOOM = 0.9;
 import { PageFind, findPlugin } from "./pagefind";
 import { resolveColor, colorLabel, type Hue } from "./format";
 
@@ -220,16 +223,6 @@ const typing = inputRules({
   ],
 });
 
-/** "Start writing…" on an empty page. */
-const placeholder = new Plugin({
-  props: {
-    decorations(state) {
-      const d = state.doc;
-      if (d.childCount !== 1 || d.firstChild!.type !== N.paragraph || d.firstChild!.content.size) return null;
-      return DecorationSet.create(d, [Decoration.node(0, d.firstChild!.nodeSize, { class: "empty", "data-placeholder": "Start writing…" })]);
-    },
-  },
-});
 
 /** A checklist item: a tick box (not part of the text) and the item's own content. */
 class CheckItemView implements NodeView {
@@ -257,7 +250,7 @@ class CheckItemView implements NodeView {
 }
 
 function plugins() {
-  return [typing, shortcuts, keymap(baseKeymap), history(), dropCursor({ color: "var(--accent)", width: 2 }), placeholder, findPlugin];
+  return [typing, shortcuts, keymap(baseKeymap), history(), dropCursor({ color: "var(--accent)", width: 2 }), findPlugin];
 }
 
 /** A page's editor state, made the first time it's shown (plugins can't be in the file format's model). */
@@ -319,7 +312,7 @@ export class PageEditor {
     });
     this.find = new PageFind(() => (this.showing ? this.view : null));
     const z = Number(localStorage.getItem("bento.pageZoom"));
-    this.setZoom(z > 0 ? z : 1, false);
+    this.setZoom(z > 0 ? z : DEFAULT_ZOOM, false);
     // Clicking beside the text (the page's margins, or the grey round it)
     // puts the cursor on the nearest line, as in a word processor.
     this.root.addEventListener("mousedown", (e) => {

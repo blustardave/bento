@@ -28,7 +28,7 @@ import type { ChartObject, ChartType, ShapeObject, ShapeType, SheetObject } from
 import { appVersion, initUpdater } from "./updater";
 import { ICONS } from "./icons";
 import { PageEditor } from "./pages";
-import { PageModel, pageCounts } from "./pagemodel";
+import { PageModel, pageCounts, type PageCounts } from "./pagemodel";
 import { MAX_COLS, basename, cellName, clamp, colIndex, colName, el, formatInt, formatStat, maxOf, nextFrame, parseNum } from "./util";
 import { cmdKey, isAltGr, isMac, keys, localiseTitles, osName } from "./platform";
 import { WheelZoom } from "./wheelzoom";
@@ -217,6 +217,7 @@ export class App {
     const page = this.isPage();
     if (page) this.pages.show(this.active!.book);
     else if (this.pages.book) this.pages.hide();
+    if (!page && this.countPill) this.countPill.hidden = true;
     const mode = page ? "page" : "sheet";
     if (mode === this.mode) return;
     this.mode = mode;
@@ -234,28 +235,68 @@ export class App {
     if (this.active?.book === book && tab && tab.classList.contains("dirty") !== book.dirty) this.render();
   }
 
-  /** Words and characters in the status bar, for the open page. */
+  /** The zoom in the status bar and the count pill, for the open page. */
   private pageStatus() {
     cancelAnimationFrame(this.pageStatusFrame);
     this.pageStatusFrame = requestAnimationFrame(() => {
       const d = this.active;
       if (!d || !this.isPage(d)) return;
-      const doc = (d.book.page as PageModel).doc;
-      const { words, chars } = pageCounts(doc);
-      const sel = this.pages.view.state.selection;
       const dims = $("status-dims");
       dims.textContent = "";
-      if (!sel.empty) {
-        const picked = pageCounts(doc.cut(sel.from, sel.to)).words;
-        dims.append(el("span", { class: "item", text: `${formatInt(picked)} of ${formatInt(words)} ${words === 1 ? "word" : "words"}` }));
-      } else {
-        dims.append(el("span", { class: "item", text: `${formatInt(words)} ${words === 1 ? "word" : "words"} · ${formatInt(chars)} ${chars === 1 ? "character" : "characters"}` }));
-      }
       // The page's zoom, which also opens the zoom levels.
       const zoom = el("button", { class: "item zoom", text: `${Math.round(this.pages.zoom * 100)}%`, title: keys("Zoom (Ctrl+= / Ctrl+-)") });
       zoom.addEventListener("click", () => { const r = zoom.getBoundingClientRect(); this.pages.zoomMenu(r.left, r.top - 4); });
-      dims.prepend(zoom);
+      dims.append(zoom);
+      this.renderCountPill();
     });
+  }
+
+  /* ------------------------------ the count pill ------------------------------ */
+  // As in Pages: the count floats at the foot of the page, and clicking it
+  // picks what to count. With text selected it counts the selection too.
+
+  private countPill: HTMLButtonElement | null = null;
+  private countKind = (localStorage.getItem("bento.pageCount") as CountKind | null) ?? "words";
+
+  private renderCountPill() {
+    const d = this.active;
+    const show = !!d && this.isPage(d);
+    if (!this.countPill) {
+      const pill = el("button", { class: "count-pill", title: "Choose what to count" }) as HTMLButtonElement;
+      pill.addEventListener("mousedown", (e) => e.preventDefault()); // keep the page's cursor
+      pill.addEventListener("click", () => this.countMenu());
+      $("main").append(pill);
+      this.countPill = pill;
+    }
+    const pill = this.countPill;
+    pill.hidden = !show;
+    if (!show) return;
+    const doc = (d!.book.page as PageModel).doc;
+    const all = pageCounts(doc)[COUNTS[this.countKind].key];
+    const sel = this.pages.view.state.selection;
+    const [one, many] = COUNTS[this.countKind].noun;
+    pill.textContent = "";
+    if (!sel.empty) {
+      const picked = pageCounts(doc.cut(sel.from, sel.to))[COUNTS[this.countKind].key];
+      pill.append(el("b", { text: formatInt(picked) }), ` of ${formatInt(all)} ${all === 1 ? one : many}`);
+    } else pill.append(el("b", { text: formatInt(all) }), ` ${all === 1 ? one : many}`);
+    const chevrons = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    chevrons.setAttribute("viewBox", "0 0 12 12"); chevrons.setAttribute("width", "12"); chevrons.setAttribute("height", "12");
+    chevrons.innerHTML = '<path d="M3.5 4.75 6 2.25l2.5 2.5M3.5 7.25 6 9.75l2.5-2.5"/>';
+    pill.append(chevrons);
+  }
+
+  private countMenu() {
+    const pill = this.countPill!;
+    const d = this.active;
+    if (!d || !this.isPage(d)) return;
+    const counts = pageCounts((d.book.page as PageModel).doc);
+    const r = pill.getBoundingClientRect();
+    pill.classList.add("open");
+    showMenu((Object.keys(COUNTS) as CountKind[]).map((k) => ({
+      label: COUNTS[k].label, key: formatInt(counts[COUNTS[k].key]), checked: k === this.countKind,
+      action: () => { this.countKind = k; localStorage.setItem("bento.pageCount", k); this.renderCountPill(); },
+    })), r.left, r.top - 6, () => pill.classList.remove("open"), "up");
   }
 
   /** Every sheet asks the grid to measure tall rows (wrapped text, big fonts). */
@@ -2934,6 +2975,14 @@ function newPageArt(): SVGElement {
   wrap.innerHTML = `<svg class="art page" viewBox="0 0 324 300" preserveAspectRatio="xMinYMin slice" aria-hidden="true">${body}</svg>`;
   return wrap.firstElementChild as SVGElement;
 }
+
+type CountKind = "words" | "chars" | "noSpaces" | "paras";
+const COUNTS: Record<CountKind, { label: string; key: keyof PageCounts; noun: [string, string] }> = {
+  words: { label: "Words", key: "words", noun: ["word", "words"] },
+  chars: { label: "Characters", key: "chars", noun: ["character", "characters"] },
+  noSpaces: { label: "Characters without spaces", key: "noSpaces", noun: ["character", "characters"] },
+  paras: { label: "Paragraphs", key: "paras", noun: ["paragraph", "paragraphs"] },
+};
 
 /** A file's name for its tab: without the type, which the hover card gives. */
 function tabName(name: string): string {

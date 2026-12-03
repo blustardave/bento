@@ -172,7 +172,7 @@ export function pageFromJSON(json: unknown): PMNode {
   return doc;
 }
 
-const counted = new WeakMap<PMNode, { words: number; chars: number }>();
+const counted = new WeakMap<PMNode, PageCounts>();
 
 /**
  * Words and characters, for the status bar and the tab's hover card.
@@ -180,18 +180,21 @@ const counted = new WeakMap<PMNode, { words: number; chars: number }>();
  * touches (the rest are the same objects), so a long page recounts one
  * paragraph per keystroke, not the whole page.
  */
-export function pageCounts(doc: PMNode): { words: number; chars: number } {
+export interface PageCounts { words: number; chars: number; noSpaces: number; paras: number }
+
+export function pageCounts(doc: PMNode): PageCounts {
   const hit = counted.get(doc);
   if (hit) return hit;
-  let words = 0, chars = 0;
+  const out: PageCounts = { words: 0, chars: 0, noSpaces: 0, paras: 0 };
   if (doc.isTextblock) {
     const text = doc.textBetween(0, doc.content.size, undefined, " "); // a line break separates words
-    words = text.match(/[\p{L}\p{N}][\p{L}\p{N}'’\-]*/gu)?.length ?? 0;
-    chars = text.length;
+    out.words = text.match(/[\p{L}\p{N}][\p{L}\p{N}'’\-]*/gu)?.length ?? 0;
+    out.chars = text.length;
+    out.noSpaces = text.replace(/\s/g, "").length;
+    out.paras = out.noSpaces ? 1 : 0; // as in Pages, empty lines aren't paragraphs
   } else {
-    doc.forEach((child) => { const c = pageCounts(child); words += c.words; chars += c.chars; });
+    doc.forEach((child) => { const c = pageCounts(child); out.words += c.words; out.chars += c.chars; out.noSpaces += c.noSpaces; out.paras += c.paras; });
   }
-  const out = { words, chars };
   counted.set(doc, out);
   return out;
 }
