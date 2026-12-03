@@ -124,6 +124,13 @@ export async function onOpenFiles(cb: (paths: string[]) => void) {
   await listen<string[]>("open-files", (e) => cb(e.payload));
 }
 
+/** The Mac menu bar's File/Edit/View items (ids from mac_menu in main.rs). */
+export async function onMenu(cb: (id: string) => void) {
+  if (!isTauri) return;
+  const { listen } = await import("@tauri-apps/api/event");
+  await listen<string>("menu", (e) => cb(e.payload));
+}
+
 export type DropState = "over" | "leave";
 
 export async function onFileDrop(onState: (s: DropState) => void, onDrop: (files: FileRef[]) => void) {

@@ -112,7 +112,7 @@ tests/*.test.ts          Standalone test scripts (see Tests)
 - Bumping the `.bento` format: increment `BENTO_VERSION`, keep reading older versions; files newer than the app are refused with a message.
 
 ### Platform specifics
-- Windows: frameless window (`decorations: false`) with custom min/max/close buttons in `index.html`. macOS (`tauri.macos.conf.json`): native traffic lights with an overlay title bar, a native menu (`mac_menu`) so copy/paste/select-all work in text fields, Cmd+Shift+V sends a native `paste:` action.
+- Windows: frameless window (`decorations: false`) with custom min/max/close buttons in `index.html`. macOS (`tauri.macos.conf.json`): native traffic lights with an overlay title bar, a native menu bar (`mac_menu`) so copy/paste/select-all work in text fields; its File/Edit/View/Help items send a `menu` event that `App.menuCommand` carries out (the in-app logo menu is hidden there; Windows keeps it), Cmd+Shift+V sends a native `paste:` action.
 - Mac launch trick: the window is shown during setup with alpha 0 and made opaque by `reveal_window` once the page has painted (long explanation above `set_window_alpha` in main.rs). Elsewhere the window starts hidden and `reveal_window` shows it; a 4 s fallback reveals it anyway.
 - Quitting (menu, Dock, Cmd+Q) goes through the window close → `confirmQuit()` so unsaved changes are asked about. Mac restarts after update via `open` on the app bundle.
 - Shortcuts are written Windows-style in source ("Ctrl+Shift+S"); `platform.keys()` rewrites them for Mac display, `cmdKey(e)` is ⌘ on Mac / Ctrl elsewhere, and `isAltGr(e)` must be respected so AltGr typing never triggers shortcuts.

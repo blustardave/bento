@@ -12,7 +12,7 @@ import { ACCENTS } from "./accent";
 import { type ThemePref, applyThemeToPage, currentMix, setSunset, setThemePref, sheetMode, sunset, themePref } from "./theme";
 import { decodeBento, encodeBento, isBentoPath, looksLikeBento, sheetFromData, sheetToData } from "./bento";
 import {
-  FileRef, forgetRecent, hideFileExtension, isNotAllowed, isTauri, launchFiles, noteRecent, onFileDrop, onOpenFiles, pickFiles, pickSavePath, readFile, setFilePreview,
+  FileRef, forgetRecent, hideFileExtension, isNotAllowed, isTauri, launchFiles, noteRecent, onFileDrop, onMenu, onOpenFiles, pickFiles, pickSavePath, readFile, setFilePreview,
   recentFiles, windowControls, writeFile,
 } from "./native";
 import { MenuItem, closeMenus, dialogKeys, formDialog, modal, showMenu, toast } from "./ui";
@@ -137,6 +137,7 @@ export class App {
       },
     );
     onOpenFiles((paths) => this.open(paths.map((p) => ({ name: basename(p), path: p }))));
+    onMenu((id) => this.menuCommand(id));
     windowControls.onCloseRequested(() => this.confirmQuit());
     const check = $("check-btn");
     const pill = $("update-btn");
@@ -773,7 +774,7 @@ export class App {
   private renameSheet(doc: Doc) {
     if (doc.protected) { toast(`"${doc.sheetName}" is protected — unprotect it first`); return; }
     const tab = document.querySelector<HTMLElement>(`.sheet-tab[data-sheet="${doc.book.sheets.indexOf(doc)}"]`);
-    const label = tab?.querySelector<HTMLElement>(".label");
+    const label = tab?.querySelector<HTMLElement>(".label > .t");
     if (!tab || !label) return;
     // Edit the name right where it is, so nothing shifts.
     tab.classList.add("renaming");
@@ -883,7 +884,7 @@ export class App {
       const lock = s.protected ? el("span", { class: "lock", title: "Protected" }) : null;
       if (lock) lock.innerHTML = '<svg viewBox="0 0 16 16" width="11" height="11"><rect x="4" y="7" width="8" height="6" rx="1.25"/><path d="M5.75 7V5.5a2.25 2.25 0 0 1 4.5 0V7"/></svg>';
       const tab = el("button", { class: "sheet-tab" + (s === d ? " active" : "") + (s.tabColor ? " coloured" : ""), "data-sheet": String(i), title: s.sheetName },
-        lock, el("span", { class: "label", text: s.sheetName }), caret);
+        lock, el("span", { class: "label", "data-name": s.sheetName }, el("span", { class: "t", text: s.sheetName })), caret);
       const bg = resolveColor(s.tabColor, theme);
       if (bg) tab.style.setProperty("--tab-bg", bg);
       // Click to switch; hold or drag to lift the tab and slide it into place,
@@ -1018,7 +1019,7 @@ export class App {
         msym(ICONS.close, 16, "close-glyph"),
       );
       const tab = el("div", { class: "tab" + (d === this.active ? " active" : "") + (d.book.dirty ? " dirty" : "") },
-        el("span", { class: "name", text: d.name }),
+        el("span", { class: "name", "data-name": tabName(d.name) }, el("span", { class: "t", text: tabName(d.name) })),
         closeBtn,
       );
       tab.addEventListener("pointerdown", (e) => {
@@ -1107,7 +1108,10 @@ export class App {
     newSheet.addEventListener("click", () => this.newDoc());
     const blank = el("div", { class: "bx create" },
       newSheetArt(), newPageArt(),
-      el("div", { class: "opts" }, newPage, el("span", { class: "vsep" }), newSheet));
+      el("div", { class: "opts" }, newSheet, el("span", { class: "vsep" }), newPage));
+    // The picture follows the last option the pointer was on, and stays.
+    newPage.addEventListener("pointerenter", () => blank.classList.add("show-page"));
+    newSheet.addEventListener("pointerenter", () => blank.classList.remove("show-page"));
     const open = el("button", { class: "bx open", title: "CSV, TSV or Bento sheet" },
       el("span", { class: "t" }, "Open a file", el("kbd", { text: keys("Ctrl+O") })));
     open.addEventListener("click", () => this.openDialog());
@@ -1584,9 +1588,71 @@ export class App {
       "sep",
       { label: "Preferences…", key: keys("Ctrl+,"), action: () => this.preferences() },
       { label: "Keyboard shortcuts", key: "F1", action: () => this.shortcuts() },
-      { label: "About Bento", action: async () => modal("Bento", `Version ${await appVersion()}\nSheets and pages, minimal and fast.\nUpdates install automatically.\nAutoSave is ${autoSaveEnabled() ? "on" : "off"} (Preferences).`, [{ label: "Close", value: true, primary: true }]) },
+      { label: "About Bento", action: () => this.about() },
     ];
     showMenu(items, r.left, r.bottom + 4, () => btn.classList.remove("open"));
+  }
+
+  private async about() {
+    modal("Bento", `Version ${await appVersion()}\nSheets and pages, minimal and fast.\nUpdates install automatically.\nAutoSave is ${autoSaveEnabled() ? "on" : "off"} (Preferences).`, [{ label: "Close", value: true, primary: true }]);
+  }
+
+  /** An item from the Mac menu bar (which takes the place of the logo menu there). */
+  private menuCommand(id: string) {
+    // The menu bar takes its shortcuts before the page sees them, so a dialog
+    // that's open gets the same protection the window's key handler gives it.
+    if (document.querySelector(".modal")) return;
+    closeMenus();
+    const d = this.active;
+    const page = this.isPage(d);
+    const sheet = d && !page ? d : null;
+    switch (id) {
+      case "about": void this.about(); break;
+      case "preferences": this.preferences(); break;
+      case "new-sheet": this.newDoc(); break;
+      case "new-page": this.newPage(); break;
+      case "open": this.openDialog(); break;
+      case "save": if (d) this.save(d); break;
+      case "save-as": if (d) this.save(d, true); break;
+      case "export-csv": if (sheet) this.exportCsv(sheet); break;
+      case "reopen-csv": if (sheet?.source && !isBentoPath(sheet.source.name) && !sheet.book.dirty) this.reopenCsv(); break;
+      case "close-tab": if (d) this.closeDoc(d); else windowControls.close(); break;
+      case "find": if (page) this.pages.find.open(false); else if (d) this.find.open(false); break;
+      case "find-replace": if (page) this.pages.find.open(true); else if (d) this.find.open(true); break;
+      case "toggle-toolbar": this.setToolbar(document.getElementById("app")!.classList.contains("toolbar-hidden")); break;
+      case "unfreeze": if (sheet && (sheet.frozenRows || sheet.frozenCols)) { sheet.setFrozen(0, 0); this.afterFreeze(); } break;
+      case "clear-filters": if (sheet?.isFiltered()) { sheet.clearFilters(); this.afterStructure(); } break;
+      case "unhide-columns": if (sheet?.hidden.size) { sheet.setColumnsHidden("all", false); this.onChange(); } break;
+      case "shortcuts": this.shortcuts(); break;
+    }
+  }
+
+  /** The + button: another file like the one open; held down (or right-clicked), a choice. */
+  private bindNewTab() {
+    const btn = $("new-tab");
+    let timer = 0, held = false;
+    const kind = () => (this.isPage(this.active) ? "page" : "sheet");
+    const choose = () => {
+      held = true;
+      const r = btn.getBoundingClientRect();
+      btn.classList.add("open");
+      showMenu([
+        { label: "New sheet", key: keys("Ctrl+N"), action: () => this.newDoc() },
+        { label: "New page", key: keys("Ctrl+Shift+N"), action: () => this.newPage() },
+      ], r.left, r.bottom + 4, () => btn.classList.remove("open"));
+    };
+    btn.addEventListener("pointerenter", () => { btn.title = `New ${kind()} — hold for more`; });
+    btn.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      held = false;
+      timer = window.setTimeout(choose, 380);
+    });
+    for (const ev of ["pointerup", "pointerleave", "pointercancel"]) btn.addEventListener(ev, () => window.clearTimeout(timer));
+    btn.addEventListener("click", () => {
+      if (held) { held = false; return; }
+      if (kind() === "page") this.newPage(); else this.newDoc();
+    });
+    btn.addEventListener("contextmenu", (e) => { e.preventDefault(); window.clearTimeout(timer); choose(); });
   }
 
   private afterFreeze() {
@@ -2543,7 +2609,9 @@ export class App {
     $("toolbar-toggle").addEventListener("pointerdown", (e) => e.preventDefault());
     $("toolbar-toggle").addEventListener("click", () => this.setToolbar(document.getElementById("app")!.classList.contains("toolbar-hidden")));
     $("menu-btn").addEventListener("click", () => this.appMenu());
-    $("new-tab").addEventListener("click", () => this.newDoc());
+    // On a Mac the menu bar has all of it (File, Edit, View…), so no logo menu.
+    if (isMac && isTauri) { $("menu-btn").hidden = true; document.documentElement.classList.add("mac-menubar"); }
+    this.bindNewTab();
     this.bindThemeToggle();
     matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.applyTheme());
     $("win-min").addEventListener("click", () => windowControls.minimize());
@@ -2848,21 +2916,28 @@ function newSheetArt(): SVGElement {
   return wrap.firstElementChild as SVGElement;
 }
 
-/** Lines of text with a heading, one phrase picked out and the cursor after it: the picture for "New page". */
+/** Lines of text with a heading, one phrase picked out and the cursor after it: the picture for "New page".
+ *  Drawn like the sheet's: thin, running off the right-hand edge, fading out below. */
 function newPageArt(): SVGElement {
-  const line = (x: number, y: number, w: number, cls = "txt") => `<rect class="${cls}" x="${x}" y="${y}" width="${w}" height="6" rx="3"/>`;
+  const line = (x: number, y: number, w: number, cls = "txt") => `<rect class="${cls}" x="${x}" y="${y}" width="${w}" height="3" rx="1.5"/>`;
+  const L = 24, FULL = 330; // full lines run past the edge
   const body = [
-    `<rect class="head" x="34" y="34" width="132" height="11" rx="5.5"/>`,
-    line(34, 66, 252), line(34, 82, 236), line(34, 98, 262), line(34, 114, 148),
-    line(34, 142, 240), line(34, 158, 56),
-    `<rect class="hl" x="95" y="152" width="96" height="18" rx="3"/>`, line(100, 158, 86, "hl-txt"), line(196, 158, 92),
-    line(34, 174, 228), line(34, 190, 120),
-    `<rect class="caret" x="158" y="186" width="1.75" height="14" rx="0.875"/>`,
-    line(34, 218, 258), line(34, 234, 244), line(34, 250, 200),
+    `<rect class="head" x="${L}" y="30" width="118" height="6" rx="3"/>`,
+    line(L, 58, FULL), line(L, 74, FULL), line(L, 90, 236), line(L, 106, FULL), line(L, 122, 132),
+    line(L, 150, 58),
+    `<rect class="hl" x="${L + 64}" y="143" width="98" height="17" rx="3"/>`, line(L + 70, 150, 86, "hl-txt"), line(L + 168, 150, FULL),
+    line(L, 166, FULL), line(L, 182, 118),
+    `<rect class="caret" x="${L + 122}" y="176" width="1.5" height="14" rx="0.75"/>`,
+    line(L, 210, FULL), line(L, 226, FULL), line(L, 242, 210), line(L, 270, FULL), line(L, 286, FULL),
   ].join("");
   const wrap = document.createElement("span");
   wrap.innerHTML = `<svg class="art page" viewBox="0 0 324 300" preserveAspectRatio="xMinYMin slice" aria-hidden="true">${body}</svg>`;
   return wrap.firstElementChild as SVGElement;
+}
+
+/** A file's name for its tab: without the type, which the hover card gives. */
+function tabName(name: string): string {
+  return name.replace(/\.(bento|csv|tsv|txt)$/i, "") || name;
 }
 
 /** A Material Symbol (from icons.ts, on its 960-unit grid). */

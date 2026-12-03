@@ -364,14 +364,31 @@ fn grant_all(access: &AccessState, paths: Vec<String>) -> Vec<String> {
 fn mac_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
     let quit = MenuItem::with_id(app, "quit", "Quit Bento", true, Some("CmdOrCtrl+Q"))?;
+    // Items the page carries out: their ids reach it as a "menu" event (see
+    // the on_menu_event below), and it runs the same code as the shortcut.
+    let cmd = |id: &str, label: &str, key: Option<&str>| MenuItem::with_id(app, id, label, true, key);
     let bento = Submenu::with_items(app, "Bento", true, &[
-        &PredefinedMenuItem::about(app, Some("About Bento"), None)?,
+        &cmd("about", "About Bento", None)?,
+        &PredefinedMenuItem::separator(app)?,
+        &cmd("preferences", "Settings…", Some("CmdOrCtrl+,"))?,
         &PredefinedMenuItem::separator(app)?,
         &PredefinedMenuItem::hide(app, None)?,
         &PredefinedMenuItem::hide_others(app, None)?,
         &PredefinedMenuItem::show_all(app, None)?,
         &PredefinedMenuItem::separator(app)?,
         &quit,
+    ])?;
+    let file = Submenu::with_items(app, "File", true, &[
+        &cmd("new-sheet", "New Sheet", Some("CmdOrCtrl+N"))?,
+        &cmd("new-page", "New Page", Some("CmdOrCtrl+Shift+N"))?,
+        &cmd("open", "Open…", Some("CmdOrCtrl+O"))?,
+        &PredefinedMenuItem::separator(app)?,
+        &cmd("save", "Save", Some("CmdOrCtrl+S"))?,
+        &cmd("save-as", "Save As…", Some("CmdOrCtrl+Shift+S"))?,
+        &cmd("export-csv", "Export as CSV…", Some("CmdOrCtrl+E"))?,
+        &cmd("reopen-csv", "Reopen CSV with Other Settings…", None)?,
+        &PredefinedMenuItem::separator(app)?,
+        &cmd("close-tab", "Close Tab", Some("CmdOrCtrl+W"))?,
     ])?;
     let edit = Submenu::with_items(app, "Edit", true, &[
         &PredefinedMenuItem::undo(app, None)?,
@@ -383,13 +400,26 @@ fn mac_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         &MenuItem::with_id(app, "paste-plain", "Paste without Formatting", true, Some("CmdOrCtrl+Shift+V"))?,
         // Without this, ⌘A does nothing in text boxes (the formula bar, Find…).
         &PredefinedMenuItem::select_all(app, None)?,
+        &PredefinedMenuItem::separator(app)?,
+        &cmd("find", "Find…", Some("CmdOrCtrl+F"))?,
+        &cmd("find-replace", "Find and Replace…", Some("CmdOrCtrl+Shift+H"))?,
+    ])?;
+    let view = Submenu::with_items(app, "View", true, &[
+        &cmd("toggle-toolbar", "Show or Hide Toolbar", Some("CmdOrCtrl+J"))?,
+        &PredefinedMenuItem::separator(app)?,
+        &cmd("unfreeze", "Unfreeze Rows and Columns", None)?,
+        &cmd("clear-filters", "Clear All Filters", None)?,
+        &cmd("unhide-columns", "Unhide All Columns", None)?,
+    ])?;
+    let help = Submenu::with_items(app, "Help", true, &[
+        &cmd("shortcuts", "Keyboard Shortcuts", Some("F1"))?,
     ])?;
     let window = Submenu::with_items(app, "Window", true, &[
         &PredefinedMenuItem::minimize(app, None)?,
         &PredefinedMenuItem::maximize(app, None)?,
         &PredefinedMenuItem::fullscreen(app, None)?,
     ])?;
-    Menu::with_items(app, &[&bento, &edit, &window])
+    Menu::with_items(app, &[&bento, &file, &edit, &view, &window, &help])
 }
 
 fn main() {
@@ -407,6 +437,8 @@ fn main() {
                 // paste, so this sends the same `paste:` action Cmd+V does; the
                 // page has already seen Cmd+Shift+V and drops the formatting.
                 send_native_paste();
+            } else {
+                let _ = app.emit("menu", event.id().as_ref());
             }
         });
     builder
