@@ -2,6 +2,7 @@
 import { Doc, Book } from "../src/doc";
 import { encodeBento, decodeBento, gunzip } from "../src/bento";
 import { PageModel, pageFromJSON, pageCounts, schema } from "../src/pagemodel";
+import { findAll } from "../src/pagefind";
 import { eq, ok, done } from "./assert";
 
 async function gz(obj: unknown): Promise<Uint8Array> {
@@ -97,6 +98,51 @@ const para = (text: string, attrs?: object) => ({ type: "paragraph", ...(attrs ?
     const newer = await tryOpen({ format: "bento", version: 4, kind: "page" });
     ok(newer && /newer version/.test(newer), "a file from a newer Bento says to update");
     eq(await tryOpen(page([para("fine", { align: "justify" })])), null, "a normal page opens");
+  }
+
+  // ---- checklists, text colour and highlight ----
+  {
+    const tryOpen = async (file: unknown) => { const b = emptyBook(); return rejects(decodeBento(await gz(file), b, makeSheet(b))); };
+    const item = (text: string, checked: unknown) => ({ type: "check_item", attrs: { checked }, content: [para(text)] });
+    const marked = (mark: object) => [{ type: "paragraph", content: [{ type: "text", text: "x", marks: [mark] }] }];
+    eq(await tryOpen(page([{ type: "check_list", content: [item("done", true), item("todo", false)] }])), null, "a checklist opens");
+    ok(await tryOpen(page([{ type: "check_list", content: [item("x", "yes")] }])), "a tick that isn't true/false is refused");
+    eq(await tryOpen(page(marked({ type: "color", attrs: { c: "orange" } }))), null, "a palette text colour opens");
+    eq(await tryOpen(page(marked({ type: "highlight", attrs: { c: "yellow" } }))), null, "a palette highlight opens");
+    ok(await tryOpen(page(marked({ type: "color", attrs: { c: "red;background:url(x)" } }))), "a text colour outside the palette is refused");
+    ok(await tryOpen(page(marked({ type: "highlight", attrs: { c: "#ff0000" } }))), "a highlight outside the palette is refused");
+
+    // Round trip keeps the ticks and colours.
+    const N = schema.nodes, M = schema.marks;
+    const doc = N.doc.create(null, [
+      N.check_list.create(null, [
+        N.check_item.create({ checked: true }, N.paragraph.create(null, schema.text("done"))),
+        N.check_item.create({ checked: false }, N.paragraph.create(null, schema.text("todo", [M.color.create({ c: "blue" }), M.highlight.create({ c: "green" })]))),
+      ]),
+    ]);
+    const book = emptyBook(); book.kind = "page"; book.page = new PageModel(doc);
+    const back = emptyBook();
+    await decodeBento(await encodeBento(book), back, makeSheet(back));
+    ok((back.page as PageModel).doc.eq(doc), "checklists and colours survive a save");
+  }
+
+  // ---- find ----
+  {
+    const N = schema.nodes, M = schema.marks;
+    const doc = N.doc.create(null, [
+      N.paragraph.create(null, [schema.text("The cat and "), schema.text("the", [M.strong.create()]), schema.text(" theme.")]),
+      N.paragraph.create(null, [schema.text("ab"), N.hard_break.create(), schema.text("cd")]),
+    ]);
+    const texts = (q: string, cs = false, whole = false) => findAll(doc, q, cs, whole).hits.map((h) => doc.textBetween(h.from, h.to));
+    eq(texts("the"), ["The", "the", "the"], "finds ignoring case, across bold");
+    eq(texts("the", true), ["the", "the"], "match case");
+    eq(texts("the", false, true), ["The", "the"], "whole word skips 'theme'");
+    eq(texts("cat and the"), ["cat and the"], "a match can cross a bold boundary");
+    eq(texts("bc"), [], "a line break is never part of a match");
+    eq(findAll(doc, "", false, false).hits, [], "an empty search finds nothing");
+    const big = N.doc.create(null, N.paragraph.create(null, schema.text("a".repeat(20_000))));
+    const r = findAll(big, "a", false, false);
+    eq([r.hits.length, r.capped], [10_000, true], "matches are capped");
   }
 
   done("PAGES");

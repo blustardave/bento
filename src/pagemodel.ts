@@ -2,10 +2,11 @@
  * Bento Pages: what a page can hold, and its contents in a Book.
  *
  * A page is a ProseMirror document. The schema is deliberately small:
- * paragraphs and headings (each with an alignment), quotes, bulleted and
- * numbered lists, dividers and line breaks; bold, italic, underline,
- * strikethrough. No links, images or raw HTML yet, so nothing in a page can
- * reach out of it. Everything read from a file goes through the schema
+ * paragraphs and headings (each with an alignment), quotes, bulleted,
+ * numbered and check lists, dividers and line breaks; bold, italic,
+ * underline, strikethrough, text colour and highlight (named palette
+ * colours, so they suit every theme). No links, images or raw HTML yet, so
+ * nothing in a page can reach out of it. Everything read from a file goes through the schema
  * (`Node.fromJSON` refuses unknown kinds of content) and attributes are
  * checked against short whitelists.
  *
@@ -66,6 +67,12 @@ const nodes: Record<string, NodeSpec> = {
   },
 };
 
+/** The palette (as in sheets: format.ts HUES), by name. Colours themselves live in the stylesheet, per theme. */
+export const PAGE_HUES = ["gray", "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink"] as const;
+const HUE_SET = new Set<string>(PAGE_HUES);
+const hueAttr = { validate: (v: unknown) => { if (!HUE_SET.has(v as string)) throw new RangeError("colour"); } };
+const hueFrom = (v: string | null) => (v && HUE_SET.has(v) ? { c: v } : false);
+
 const marks: Record<string, MarkSpec> = {
   strong: {
     parseDOM: [
@@ -89,6 +96,18 @@ const marks: Record<string, MarkSpec> = {
     parseDOM: [{ tag: "s" }, { tag: "del" }, { tag: "strike" }, { style: "text-decoration", getAttrs: (v) => /line-through/.test(v as string) && null }],
     toDOM: () => ["s", 0],
   },
+  // Only Bento's own colours are kept when pasting (a pasted page's colours
+  // wouldn't suit the theme); the colour is a name, drawn by the stylesheet.
+  color: {
+    attrs: { c: hueAttr },
+    parseDOM: [{ tag: "span[data-color]", getAttrs: (dom) => hueFrom((dom as HTMLElement).getAttribute("data-color")) }],
+    toDOM: (m) => ["span", { "data-color": m.attrs.c }, 0],
+  },
+  highlight: {
+    attrs: { c: hueAttr },
+    parseDOM: [{ tag: "mark[data-hl]", getAttrs: (dom) => hueFrom((dom as HTMLElement).getAttribute("data-hl")) }],
+    toDOM: (m) => ["mark", { "data-hl": m.attrs.c }, 0],
+  },
 };
 
 const base = new Schema({ nodes, marks });
@@ -96,7 +115,19 @@ const listNodes = addListNodes(base.spec.nodes, "paragraph block*", "block");
 const ordered = listNodes.get("ordered_list")!;
 export const schema = new Schema({
   // A numbered list's starting number, checked like everything else.
-  nodes: listNodes.update("ordered_list", { ...ordered, attrs: { order: { default: 1, validate: (v: unknown) => { if (!Number.isInteger(v) || (v as number) < 0 || (v as number) > 1e6) throw new RangeError("order"); } } } }),
+  nodes: listNodes.update("ordered_list", { ...ordered, attrs: { order: { default: 1, validate: (v: unknown) => { if (!Number.isInteger(v) || (v as number) < 0 || (v as number) > 1e6) throw new RangeError("order"); } } } })
+    // A checklist: items with a tick box (drawn by pages.ts).
+    .addToEnd("check_list", {
+      content: "check_item+", group: "block",
+      parseDOM: [{ tag: "ul[data-check]" }],
+      toDOM: () => ["ul", { "data-check": "" }, 0],
+    })
+    .addToEnd("check_item", {
+      content: "paragraph block*", defining: true,
+      attrs: { checked: { default: false, validate: (v: unknown) => { if (typeof v !== "boolean") throw new RangeError("checked"); } } },
+      parseDOM: [{ tag: "li[data-checked]", getAttrs: (dom) => ({ checked: (dom as HTMLElement).getAttribute("data-checked") === "true" }) }],
+      toDOM: (n) => ["li", { "data-checked": String(n.attrs.checked) }, 0],
+    }),
   marks: base.spec.marks,
 });
 
@@ -141,11 +172,28 @@ export function pageFromJSON(json: unknown): PMNode {
   return doc;
 }
 
-/** Words and characters, for the status bar and the tab's hover card. */
+const counted = new WeakMap<PMNode, { words: number; chars: number }>();
+
+/**
+ * Words and characters, for the status bar and the tab's hover card.
+ * Counted per block and remembered: an edit only changes the blocks it
+ * touches (the rest are the same objects), so a long page recounts one
+ * paragraph per keystroke, not the whole page.
+ */
 export function pageCounts(doc: PMNode): { words: number; chars: number } {
-  const text = doc.textBetween(0, doc.content.size, "\n", " ");
-  const words = text.match(/[\p{L}\p{N}][\p{L}\p{N}'’\-]*/gu)?.length ?? 0;
-  return { words, chars: text.replace(/\n/g, "").length };
+  const hit = counted.get(doc);
+  if (hit) return hit;
+  let words = 0, chars = 0;
+  if (doc.isTextblock) {
+    const text = doc.textBetween(0, doc.content.size, undefined, " "); // a line break separates words
+    words = text.match(/[\p{L}\p{N}][\p{L}\p{N}'’\-]*/gu)?.length ?? 0;
+    chars = text.length;
+  } else {
+    doc.forEach((child) => { const c = pageCounts(child); words += c.words; chars += c.chars; });
+  }
+  const out = { words, chars };
+  counted.set(doc, out);
+  return out;
 }
 
 export const alignOf = (attrs: Attrs): Align => align(attrs.align);

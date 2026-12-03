@@ -47,7 +47,8 @@ src/formulatools.ts      Evaluate Formula dialog, named ranges manager
 src/csv.ts, encoding.ts  CSV parse/serialize, delimiter/line-ending/header sniffing; encoding detect/encode
 src/bento.ts             .bento file format (gzip JSON, v1 single sheet / v2 multi-sheet / v3 page)
 src/pagemodel.ts         Bento Pages: the page schema (ProseMirror), PageModel, reading pages from files
-src/pages.ts             Bento Pages: the editor (one EditorView, swapped between pages), its toolbar and shortcuts
+src/pages.ts             Bento Pages: the editor (one EditorView, swapped between pages), its toolbar, shortcuts, zoom and outline
+src/pagefind.ts          Bento Pages: find & replace (a plugin that decorates matches, and the panel)
 src/sanitize.ts          Validates everything read from a .bento before it can reach the page
 src/autosave.ts          AutoSave for .bento files + crash-recovery copies for everything else
 src/native.ts            All Tauri IPC calls, with browser fallbacks (`isTauri`)
@@ -79,6 +80,9 @@ tests/*.test.ts          Standalone test scripts (see Tests)
 - A page file is a `Book` with `kind: "page"` and `book.page` (a `PageModel`: the ProseMirror state, plus `version`/`savedVersion` for unsaved changes and AutoSave's `token`). It still has one empty placeholder sheet, so code that expects a `Doc` behind every tab (App.docs, the grid) keeps working; `App.isPage(d)` tells them apart.
 - `App.syncMode()` (from `render()`) shows the page editor or the grid, toggles `#app.page-mode` (hides the grid and cell bar) and swaps the page's toolbar buttons into `#toolbar`. The window keydown handler only handles app-wide shortcuts while a page is open; the editor's keymap does the rest. Undo is ProseMirror's own history, per page.
 - File format: pages are written as version 3 (`kind: "page"`, `page.doc` = ProseMirror JSON); sheets are still written as version 2. Everything read goes through `pageFromJSON` (size/depth limits, the schema, attribute validation). The schema has no links, images or raw HTML; adding a node or mark that holds a URL or style needs a validator and a case in `tests/pages.test.ts`.
+- Text colour and highlight are marks holding a palette hue name (`PAGE_HUES`), never a CSS colour; the actual colours are per-theme CSS rules in `styles.css` (from `resolveColor`), so pages follow the theme. Checklists are their own nodes (`check_list` / `check_item` with a boolean `checked`), drawn by `CheckItemView`.
+- `pageCounts` caches per block node (nodes are immutable), so the word count after a keystroke only recounts the edited block. Toolbar, outline highlight and status updates run once per frame from `PageEditor.apply`; the outline (headings, shown beside the paper when there's room) rebuilds 250 ms after edits stop.
+- Page zoom is the `--pz` CSS variable on `#page-view` (text sizes are in `em`), saved in `bento.pageZoom`.
 
 ### Formula engine (`fcore.ts` → `formula.ts` → `functions.ts`/`library.ts`)
 - One `Engine` per sheet, talking to its Doc through the `Host` interface; other sheets are reached via `host.sheet(name)`.

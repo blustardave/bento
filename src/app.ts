@@ -108,6 +108,7 @@ export class App {
     this.pages = new PageEditor($("main"), {
       onChange: (b) => this.pageChanged(b),
       onUpdate: () => this.pageStatus(),
+      onZoom: () => this.pageStatus(),
     });
     this.bindChrome();
     this.bindKeys();
@@ -126,7 +127,12 @@ export class App {
       (files) => {
         // Dropping pictures onto a sheet places them on it.
         const pics = files.filter((f) => IMAGE_EXT.test(f.name));
-        if (pics.length && this.active && pics.length === files.length) { for (const f of pics) this.insertImageRef(f); return; }
+        if (pics.length && this.active && pics.length === files.length) {
+          // Pages can't hold pictures yet: don't drop them into the sheet hidden behind the page.
+          if (this.isPage()) { toast("Pictures can't go in pages yet"); return; }
+          for (const f of pics) this.insertImageRef(f);
+          return;
+        }
         this.open(files.filter((f) => !IMAGE_EXT.test(f.name)));
       },
     );
@@ -244,6 +250,10 @@ export class App {
       } else {
         dims.append(el("span", { class: "item", text: `${formatInt(words)} ${words === 1 ? "word" : "words"} · ${formatInt(chars)} ${chars === 1 ? "character" : "characters"}` }));
       }
+      // The page's zoom, which also opens the zoom levels.
+      const zoom = el("button", { class: "item zoom", text: `${Math.round(this.pages.zoom * 100)}%`, title: keys("Zoom (Ctrl+= / Ctrl+-)") });
+      zoom.addEventListener("click", () => { const r = zoom.getBoundingClientRect(); this.pages.zoomMenu(r.left, r.top - 4); });
+      dims.prepend(zoom);
     });
   }
 
@@ -1263,6 +1273,7 @@ export class App {
   private applyTheme() {
     const t = themePref();
     applyThemeToPage(localStorage.getItem("bento.accent") ?? "clay", $("main"));
+    this.pages?.refresh(); // the colour buttons' swatches
     // In between Light and Dark (the slider), none of the three is picked.
     document.querySelectorAll<HTMLElement>("#theme-toggle button").forEach((b) => {
       const on = b.dataset.themeOpt === t;
@@ -1557,7 +1568,11 @@ export class App {
       { label: "Export as CSV…", key: keys("Ctrl+E"), disabled: !d || page, action: () => this.exportCsv(d) },
       ...(d?.source && !isBentoPath(d.source.name) ? [{ label: "Reopen CSV with other settings…", disabled: d.book.dirty, action: () => this.reopenCsv() } as MenuItem] : []),
       { label: "Close tab", key: keys("Ctrl+W"), disabled: !d, action: () => d && this.closeDoc(d) },
-      ...(page ? [] : [
+      ...(page ? [
+        "sep",
+        { label: "Find", key: keys("Ctrl+F"), action: () => this.pages.find.open(false) },
+        { label: "Find and replace", key: keys("Ctrl+H"), action: () => this.pages.find.open(true) },
+      ] as MenuItem[] : [
         "sep",
         { label: "Find", key: keys("Ctrl+F"), disabled: !d, action: () => this.find.open(false) },
         { label: "Find and replace", key: keys("Ctrl+H"), disabled: !d, action: () => this.find.open(true) },
@@ -1751,8 +1766,9 @@ export class App {
       ]],
       ["Pages", [
         ["Normal text", keys("Ctrl+Alt+0")], ["Heading 1–3", keys("Ctrl+Alt+1") + "–3"], ["Justify", keys("Ctrl+Shift+J")],
-        ["Bulleted list", keys("Ctrl+Shift+8")], ["Numbered list", keys("Ctrl+Shift+7")], ["Indent / outdent", "Tab / ⇧Tab"],
-        ["Strikethrough", keys("Ctrl+Shift+X")], ["Line break", "⇧Enter"],
+        ["Bulleted list", keys("Ctrl+Shift+8")], ["Numbered list", keys("Ctrl+Shift+7")], ["Checklist", keys("Ctrl+Shift+9")],
+        ["Tick / untick", keys("Ctrl+Enter")], ["Indent / outdent", "Tab / ⇧Tab"], ["Strikethrough", keys("Ctrl+Shift+X")],
+        ["Line break", "⇧Enter"],
       ]],
       ["Files & view", [
         ["New sheet", keys("Ctrl+N")], ["New page", keys("Ctrl+Shift+N")], ["Open", keys("Ctrl+O")], ["Save", keys("Ctrl+S")], ["Save as", keys("Ctrl+Shift+S")], ["Export CSV", keys("Ctrl+E")],
@@ -2727,6 +2743,11 @@ export class App {
         else if (ctrl && k === "o") { e.preventDefault(); this.openDialog(); }
         else if (ctrl && k === "s") { e.preventDefault(); this.save(d, e.shiftKey); }
         else if (ctrl && k === "w") { e.preventDefault(); this.closeDoc(d); }
+        else if (ctrl && !e.shiftKey && k === "f") { e.preventDefault(); this.pages.find.open(false); }
+        else if (ctrl && k === "h" && (!isMac || e.shiftKey)) { e.preventDefault(); this.pages.find.open(true); }
+        else if (ctrl && (e.key === "=" || e.key === "+")) { e.preventDefault(); this.pages.stepZoom(1); }
+        else if (ctrl && !e.altKey && e.key === "-") { e.preventDefault(); this.pages.stepZoom(-1); }
+        else if (ctrl && e.key === "0" && !e.altKey) { e.preventDefault(); this.pages.setZoom(1); }
         else if (ctrl && !e.altKey && !e.shiftKey && k === "j") { e.preventDefault(); this.setToolbar(document.getElementById("app")!.classList.contains("toolbar-hidden")); }
         else if (e.ctrlKey && e.key === "Tab") { e.preventDefault(); this.cycleTabs(e.shiftKey ? -1 : 1); }
         else if (e.key === "F1") { e.preventDefault(); this.shortcuts(); }
