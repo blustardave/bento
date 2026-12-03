@@ -5,7 +5,7 @@ import { PageModel, pageFromJSON, pageCounts, schema } from "../src/pagemodel";
 import { eq, ok, done } from "./assert";
 
 async function gz(obj: unknown): Promise<Uint8Array> {
-  const stream = new Blob([JSON.stringify(obj)]).stream().pipeThrough(new CompressionStream("gzip"));
+  const stream = new Blob([typeof obj === "string" ? obj : JSON.stringify(obj)]).stream().pipeThrough(new CompressionStream("gzip"));
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
@@ -90,10 +90,9 @@ const para = (text: string, attrs?: object) => ({ type: "paragraph", ...(attrs ?
     ok(await tryOpen(page([{ type: "list_item", content: [para("x")] }])), "content in the wrong place is refused");
     ok(await tryOpen(page([])), "an empty document is refused (it must hold a block)");
     ok(await tryOpen({ format: "bento", version: 3, kind: "page" }), "a page with no contents is refused");
-    let deep: object = para("x");
-    // Deeper than Bento allows (200), but not so deep that writing the test file overflows Windows' smaller stack.
-    for (let i = 0; i < 1000; i++) deep = { type: "blockquote", content: [deep] };
-    ok(await tryOpen(page([deep])), "absurd nesting is refused without blowing the stack");
+    // Written out as text: JSON.stringify itself overflows on nesting this deep on Windows.
+    const deep = '{"type":"blockquote","content":['.repeat(5000) + JSON.stringify(para("x")) + "]}".repeat(5000);
+    ok(await tryOpen(`{"format":"bento","version":3,"kind":"page","page":{"doc":{"type":"doc","content":[${deep}]}}}`), "absurd nesting is refused without blowing the stack");
     ok(await tryOpen(page([para("x".repeat(21_000_000))])), "absurdly long text is refused");
     const newer = await tryOpen({ format: "bento", version: 4, kind: "page" });
     ok(newer && /newer version/.test(newer), "a file from a newer Bento says to update");
