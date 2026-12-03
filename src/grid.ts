@@ -1,3 +1,4 @@
+import { sheetMode } from "./theme";
 import { cmdKey, isAltGr, isMac } from "./platform";
 import { fromTSV, toTSV } from "./csv";
 import { CellSet, DEFAULT_WIDTH, Doc, Rect, Sel, allRects, selFromRects, selRect, subtractRect } from "./doc";
@@ -320,7 +321,8 @@ export class Grid {
   }
 
   readColors() {
-    const s = getComputedStyle(document.documentElement);
+    // From the sheet's own area: with Sunset it's light while the rest is dark.
+    const s = getComputedStyle(this.wrap);
     const v = (n: string) => s.getPropertyValue(n).trim();
     this.colors = {
       bg: v("--bg"), surface: v("--surface"), surface2: v("--surface-2"), line: v("--line"),
@@ -538,9 +540,8 @@ export class Grid {
   private layout() {
     const d = this.doc;
     if (!d) { this.spacer.style.width = "1px"; this.spacer.style.height = "1px"; return; }
-    // Dusk uses the dark versions of palette colours.
-    const t = document.documentElement.dataset.theme;
-    this.theme = t === "dusk" ? "dusk" : t === "dark" ? "dark" : "light";
+    // Dusk uses the dark versions of palette colours; Sunset keeps the sheet light.
+    this.theme = sheetMode();
     const n = d.displayCols();
     if (this.xs.length !== n + 1) this.xs = new Float64Array(n + 1);
     let x = 0;

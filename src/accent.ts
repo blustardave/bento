@@ -27,8 +27,9 @@ function mix(a: [number, number, number], b: [number, number, number], t: number
 const hex = (c: [number, number, number]) => "#" + c.map((v) => v.toString(16).padStart(2, "0")).join("");
 const rgba = (c: [number, number, number], a: number) => `rgba(${c[0]}, ${c[1]}, ${c[2]}, ${a})`;
 
-export function applyAccent(id: string, mode: Mode) {
-  const root = document.documentElement.style;
+/** Set the accent colours for a theme, on the page (or on one part of it, as Sunset's light sheet). */
+export function applyAccent(id: string, mode: Mode, target: HTMLElement = document.documentElement) {
+  const root = target.style;
   // "custom:#4f86c6" is a colour picked by hand.
   const a = id.startsWith("custom:") && /^#[0-9a-f]{6}$/i.test(id.slice(7)) ? { id, label: "Custom", base: id.slice(7) } : ACCENTS.find((x) => x.id === id);
   if (!a || a.id === "clay") { for (const v of VARS) root.removeProperty(v); return; }

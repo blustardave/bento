@@ -31,6 +31,10 @@
   --match: rgba(230, 180, 60, 0.28);
   --shadow: 0 1px 2px rgba(31, 30, 29, 0.06), 0 8px 24px rgba(31, 30, 29, 0.1);
   --scrim: rgba(31, 30, 29, 0.18);
+  /* The title bar: a shade deeper than the page so the two read apart. */
+  --chrome: #eae8e1;
+  --chrome-hover: #dfddd5;
+  --chrome-glass: rgba(236, 234, 227, 0.62);
   color-scheme: light;
 }
 
@@ -57,6 +61,9 @@
   --match: rgba(240, 195, 90, 0.26);
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.2), 0 10px 30px rgba(0, 0, 0, 0.3);
   --scrim: rgba(0, 0, 0, 0.3);
+  --chrome: #3d3b37;
+  --chrome-hover: #4a4843;
+  --chrome-glass: rgba(40, 38, 35, 0.6);
   color-scheme: dark;
 }
 
@@ -83,6 +90,9 @@
   --match: rgba(230, 180, 60, 0.22);
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 12px 32px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(255, 255, 255, 0.04);
   --scrim: rgba(0, 0, 0, 0.4);
+  --chrome: #1b1a19;
+  --chrome-hover: #2e2d2a;
+  --chrome-glass: rgba(10, 10, 9, 0.55);
   color-scheme: dark;
 }
 
@@ -119,9 +129,15 @@ input, textarea { font: inherit; color: inherit; }
   align-items: center;
   gap: 2px;
   padding-left: 8px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--line);
+  background: var(--chrome);
+  /* The edge as a shadow, not a border, so the active tab can sit over it. */
+  box-shadow: inset 0 -1px 0 var(--line);
 }
+/* Frosted (Mac, Preferences): the desktop shows through the bar, blurred
+   by the window itself; everything below the bar stays solid. */
+html.glass, html.glass body { background: transparent; }
+html.glass #app { background: linear-gradient(to bottom, transparent 40px, var(--bg) 40px); }
+html.glass #titlebar { background: var(--chrome-glass); }
 
 .logo-btn {
   width: 32px; height: 28px;
@@ -130,9 +146,10 @@ input, textarea { font: inherit; color: inherit; }
   margin-right: 4px;
   transition: background var(--ease);
 }
-.logo-btn:hover, .logo-btn.open { background: var(--surface-2); }
+.logo-btn:hover, .logo-btn.open { background: var(--chrome-hover); }
 
-#tabs { display: flex; align-items: center; gap: 2px; min-width: 0; overflow: hidden; }
+/* Tabs sit on the bar's bottom edge; the active one joins the page below it. */
+#tabs { display: flex; align-items: flex-end; align-self: stretch; gap: 2px; min-width: 0; overflow: hidden; }
 
 .tab {
   height: 28px;
@@ -148,9 +165,18 @@ input, textarea { font: inherit; color: inherit; }
   transition: background var(--ease), color var(--ease);
   flex: 0 1 auto;
   min-width: 70px;
+  margin-bottom: 6px;
 }
-.tab:hover { background: var(--surface-2); color: var(--text); }
-.tab.active { background: var(--bg); color: var(--text); }
+.tab:hover { background: var(--chrome-hover); color: var(--text); }
+.tab.active {
+  background: var(--bg); color: var(--text);
+  /* Down to the bar's edge, square at the bottom so it runs into the page. */
+  height: 34px; margin-bottom: 0; padding-bottom: 6px;
+  border-radius: 8px 8px 0 0;
+}
+/* Only the active tab (or the one under the pointer) shows its close button;
+   an unsaved tab keeps its dot. */
+.tab:not(.active):not(:hover):not(.dirty) .x { visibility: hidden; }
 .tab .name { overflow: hidden; text-overflow: ellipsis; line-height: 16px; height: 16px; }
 .tab.active .name { font-weight: 500; }
 .tab .x {
@@ -175,6 +201,7 @@ input, textarea { font: inherit; color: inherit; }
   flex: none;
 }
 .icon-btn:hover { background: var(--surface-2); color: var(--text); }
+#titlebar .icon-btn:hover, .winctl button:hover { background: var(--chrome-hover); }
 .icon-btn.on { color: var(--accent-text); }
 
 .drag-fill { flex: 1; align-self: stretch; }
@@ -198,7 +225,7 @@ input, textarea { font: inherit; color: inherit; }
 #win-close:hover { background: #c42b1c; color: #fff; }
 
 /* One icon style everywhere: 16px grid, 1.4px rounded strokes. */
-.ico svg, .segmented svg, .winctl svg, #new-tab svg, #toolbar svg {
+.ico svg, .segmented svg, .winctl svg, #new-tab svg, #toolbar svg, .theme-pop svg {
   fill: none;
   stroke: currentColor;
   stroke-width: 1.4;
@@ -550,6 +577,23 @@ button.bx:hover { background: var(--surface); }
 }
 .toggle:hover { color: var(--text); }
 .toggle.on { color: var(--accent-text); background: var(--accent-soft); box-shadow: none; }
+/* Theme popover (hold the theme buttons): Sunset and the Light ↔ Dark slider. */
+.theme-pop { width: 210px; display: flex; flex-direction: column; gap: 10px; padding: 4px 4px 6px; }
+.sunset-btn {
+  height: 30px; display: flex; align-items: center; gap: 8px; padding: 0 10px;
+  border-radius: 7px; color: var(--text-2);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+  transition: background var(--ease), color var(--ease), box-shadow var(--ease);
+}
+.sunset-btn:hover { background: var(--surface); color: var(--text); }
+.sunset-btn.on { background: var(--accent-soft); color: var(--accent-text); box-shadow: inset 0 0 0 1px var(--accent); }
+.theme-pop .mix { display: flex; align-items: center; gap: 8px; color: var(--muted); padding: 0 2px; }
+.theme-pop .end { display: grid; place-items: center; }
+.theme-pop input.slider {
+  flex: 1; width: auto; height: 6px; border-radius: 3px;
+  background: linear-gradient(to right, #fcfbf8, #cdcac4 50%, #4f4c47 50%, #262624);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
 .small-btn { height: 28px; padding: 0 10px; border-radius: 7px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line-strong); font-size: 12px; white-space: nowrap; }
 .small-btn:hover { background: var(--surface-2); }
 .small-btn.primary { background: var(--accent); color: var(--on-accent); box-shadow: none; }

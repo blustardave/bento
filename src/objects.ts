@@ -3,6 +3,7 @@
  * the grid as DOM elements, anchored to a cell so they scroll, zoom and
  * follow column resizes with the sheet.
  * ------------------------------------------------------------------ */
+import { sheetMode } from "./theme";
 import { chartData, chartSvg } from "./chart";
 import type { Doc, ShapeObject, ShapeType, SheetObject } from "./doc";
 import { newId } from "./doc";
@@ -77,8 +78,7 @@ export class ObjectLayer {
 
   private get doc() { return this.host.doc(); }
   private theme(): Theme {
-    const t = document.documentElement.dataset.theme;
-    return t === "dusk" ? "dusk" : t === "dark" ? "dark" : "light";
+    return sheetMode();
   }
 
   find(id: string | null): SheetObject | undefined {

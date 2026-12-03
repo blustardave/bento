@@ -8,7 +8,8 @@ import { Engine, FUNCS } from "./formula";
 import { FormulaAssist } from "./fassist";
 import { absRef, defineName, evaluateDialog, nameProblem, namesDialog } from "./formulatools";
 import { validName } from "./fcore";
-import { ACCENTS, applyAccent } from "./accent";
+import { ACCENTS } from "./accent";
+import { type ThemePref, applyThemeToPage, currentMix, setSunset, setThemePref, sheetMode, sunset, themePref } from "./theme";
 import { decodeBento, encodeBento, isBentoPath, looksLikeBento, sheetFromData, sheetToData } from "./bento";
 import {
   FileRef, forgetRecent, hideFileExtension, isNotAllowed, isTauri, launchFiles, noteRecent, onFileDrop, onOpenFiles, pickFiles, pickSavePath, readFile, setFilePreview,
@@ -31,7 +32,6 @@ import { WheelZoom } from "./wheelzoom";
 import { sheetPreview } from "./thumbnail";
 import { ScrollAssist } from "./scrollassist";
 
-type Theme = "system" | "light" | "dusk" | "dark";
 const $ = (id: string) => document.getElementById(id)!;
 
 /** CSV write settings picked in the export / reopen dialog. */
@@ -55,7 +55,7 @@ export class App {
       return { style: d.style(r, d.sel.ac), shown: d.display(r, d.sel.ac) };
     },
     apply: (patch, label) => this.applyFormat(patch, label),
-    theme: () => { const t = document.documentElement.dataset.theme; return t === "dusk" ? "dusk" : t === "dark" ? "dark" : "light"; },
+    theme: () => sheetMode(), // the toolbar's colour swatches show cell colours
     toggleMerge: () => this.toggleMerge(),
     selectionMerged: () => {
       const d = this.active;
@@ -1115,31 +1115,89 @@ export class App {
 
   /* -------------------------------- theme -------------------------------- */
 
-  private theme(): Theme {
-    // Dusk is retired for now; anyone who had it gets Dark.
-    const t = localStorage.getItem("bento.theme") as Theme | null;
-    return t === "dusk" ? "dark" : t || "system";
-  }
-
-  private setTheme(t: Theme) {
-    localStorage.setItem("bento.theme", t);
+  private setTheme(t: ThemePref, mix?: number) {
+    setThemePref(t, mix);
     this.applyTheme();
   }
 
+  /** Frosted title bar (Mac): on unless turned off in Preferences. */
+  private glassWanted() { return isMac && localStorage.getItem("bento.glass") !== "off"; }
+
   private applyTheme() {
-    const t = this.theme();
-    const dark = t === "dark" || (t === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
-    document.documentElement.dataset.theme = t === "dusk" ? "dusk" : dark ? "dark" : "light";
-    applyAccent(localStorage.getItem("bento.accent") ?? "clay", document.documentElement.dataset.theme as "light" | "dark" | "dusk");
+    const t = themePref();
+    const applied = applyThemeToPage(localStorage.getItem("bento.accent") ?? "clay", $("main"));
+    // In between Light and Dark (the slider), none of the three is picked.
     document.querySelectorAll<HTMLElement>("#theme-toggle button").forEach((b) => {
       const on = b.dataset.themeOpt === t;
       b.classList.toggle("on", on);
       b.setAttribute("aria-checked", String(on));
     });
+    $("theme-toggle").classList.toggle("custom", t === "custom");
+    $("theme-toggle").classList.toggle("sunset", sunset());
     windowControls.setBackground(getComputedStyle(document.documentElement).getPropertyValue("--bg").trim());
+    windowControls.setChrome(t === "system" ? null : applied.chrome !== "light", this.glassWanted()).then((on) => document.documentElement.classList.toggle("glass", on));
+    this.themePopSync?.();
     this.grid.readColors();
     // Tab colours are resolved per theme.
     if (this.active) this.renderStatus();
+  }
+
+  private themePopSync: (() => void) | null = null;
+
+  /**
+   * The theme buttons: a click picks System / Light / Dark; holding one down
+   * (or right-clicking) opens a popover with Sunset and the Light ↔ Dark slider.
+   */
+  private bindThemeToggle() {
+    const box = $("theme-toggle");
+    let timer = 0, held = false;
+    const open = () => {
+      held = true;
+      const sunsetBtn = el("button", { class: "sunset-btn", title: "Sunset: keep the sheet light, with everything round it dark" });
+      sunsetBtn.innerHTML = '<svg viewBox="0 0 16 16" width="16" height="16"><path d="M1.75 11.5h12.5M4.5 11.5a3.5 3.5 0 0 1 7 0M8 3.25v2M3.4 5.4l1.2 1.2M12.6 5.4l-1.2 1.2M5.25 14h5.5"/></svg>';
+      sunsetBtn.append(el("span", { text: "Sunset" }));
+      const slider = el("input", { type: "range", min: "0", max: "100", step: "1", class: "slider", "aria-label": "Light to dark" }) as HTMLInputElement;
+      const lo = el("span", { class: "end", title: "Light" }), hi = el("span", { class: "end", title: "Dark" });
+      lo.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14"><circle cx="8" cy="8" r="2.75"/><path d="M8 1.75v1.5M8 12.75v1.5M1.75 8h1.5M12.75 8h1.5M3.6 3.6l1.05 1.05M11.35 11.35l1.05 1.05M3.6 12.4l1.05-1.05M11.35 4.65l1.05-1.05"/></svg>';
+      hi.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14"><path d="M13.25 9.6A5.5 5.5 0 0 1 6.4 2.75a5.5 5.5 0 1 0 6.85 6.85Z"/></svg>';
+      const sync = () => {
+        sunsetBtn.classList.toggle("on", sunset());
+        sunsetBtn.setAttribute("aria-pressed", String(sunset()));
+        if (document.activeElement !== slider) slider.value = String(Math.round(currentMix() * 100));
+        slider.style.setProperty("--fill", `${slider.value}%`);
+      };
+      sunsetBtn.addEventListener("click", () => { setSunset(!sunset()); this.applyTheme(); });
+      slider.addEventListener("input", () => {
+        const v = Number(slider.value) / 100;
+        // The ends are plain Light and Dark.
+        if (v <= 0) this.setTheme("light"); else if (v >= 1) this.setTheme("dark"); else this.setTheme("custom", v);
+        slider.style.setProperty("--fill", `${slider.value}%`);
+      });
+      const content = el("div", { class: "theme-pop" }, sunsetBtn, el("div", { class: "mix" }, lo, slider, hi));
+      this.themePopSync = sync;
+      sync();
+      showPopover(box, content, () => { this.themePopSync = null; });
+      // Under the buttons, lined up with their right edge.
+      const pop = content.parentElement!, r = box.getBoundingClientRect();
+      pop.style.left = Math.max(6, r.right - pop.getBoundingClientRect().width) + "px";
+    };
+    box.addEventListener("pointerdown", (e) => {
+      e.preventDefault(); // keep focus (and typing) in the sheet
+      if (e.button !== 0) return;
+      held = false;
+      clearTimeout(timer);
+      timer = window.setTimeout(open, 450);
+    });
+    const cancel = () => clearTimeout(timer);
+    box.addEventListener("pointerup", cancel);
+    box.addEventListener("pointerleave", cancel);
+    box.addEventListener("contextmenu", (e) => { e.preventDefault(); cancel(); open(); held = false; });
+    document.querySelectorAll<HTMLElement>("#theme-toggle button").forEach((b) => {
+      b.addEventListener("click", () => {
+        if (held) { held = false; return; } // the hold opened the popover; don't also switch theme
+        this.setTheme(b.dataset.themeOpt as ThemePref);
+      });
+    });
   }
 
   /* -------------------------------- zoom -------------------------------- */
@@ -1426,7 +1484,9 @@ export class App {
       this.grid.invalidate();
     });
     const appearance = el("div", { class: "psec" },
-      row("Theme", `Follow ${osName}, or pick one.`, seg([["system", "System"], ["light", "Light"], ["dark", "Dark"]], this.theme(), (v) => this.setTheme(v as Theme))),
+      row("Theme", `Follow ${osName}, or pick one. Hold the theme buttons in the title bar for anything in between.`, seg([["system", "System"], ["light", "Light"], ["dark", "Dark"]], themePref(), (v) => this.setTheme(v as ThemePref))),
+      row("Sunset", "Keep the sheet light, with everything round it dark.", sw(sunset(), (v) => { setSunset(v); this.applyTheme(); })),
+      ...(isMac && isTauriApp ? [row("Frosted title bar", "Let the desktop show through the title bar, blurred.", sw(this.glassWanted(), (v) => { localStorage.setItem("bento.glass", v ? "on" : "off"); this.applyTheme(); }))] : []),
       row("Accent colour", "Selections, highlights and buttons.", el("div", { class: "accent-wrap" }, accent, accentName)),
       row("Gridlines", "How strongly the lines between cells show. The header edges always stay.", el("div", { class: "slider-wrap" }, grid, gridVal)),
       row("Toolbar", keys("Ctrl+J also shows and hides it."), sw(!document.getElementById("app")!.classList.contains("toolbar-hidden"), (v) => this.setToolbar(v))),
@@ -2173,7 +2233,7 @@ export class App {
   private objectMenu(o: SheetObject, x: number, y: number) {
     const L = this.objects;
     const swatches = (current: string | undefined, apply: (v: string | undefined) => void, tone: "" | "-1" | "-2"): MenuItem[] => {
-      const theme = (document.documentElement.dataset.theme ?? "light") as "light" | "dark" | "dusk";
+      const theme = sheetMode();
       return [
         { label: "None", checked: !current, action: () => apply(undefined) },
         "sep",
@@ -2305,10 +2365,7 @@ export class App {
     $("toolbar-toggle").addEventListener("click", () => this.setToolbar(document.getElementById("app")!.classList.contains("toolbar-hidden")));
     $("menu-btn").addEventListener("click", () => this.appMenu());
     $("new-tab").addEventListener("click", () => this.newDoc());
-    document.querySelectorAll<HTMLElement>("#theme-toggle button").forEach((b) => {
-      b.addEventListener("pointerdown", (e) => e.preventDefault());
-      b.addEventListener("click", () => this.setTheme(b.dataset.themeOpt as Theme));
-    });
+    this.bindThemeToggle();
     matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.applyTheme());
     $("win-min").addEventListener("click", () => windowControls.minimize());
     $("win-max").addEventListener("click", () => windowControls.toggleMaximize());

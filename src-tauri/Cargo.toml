@@ -19,8 +19,9 @@ tauri-plugin-window-state = "2"
 serde_json = "1"
 
 # On a Mac: the window's alpha at launch, Paste without Formatting (main.rs),
-# and a .bento's Finder preview icon and hidden extension (mac.rs).
+# a .bento's Finder preview icon and hidden extension, and the frosted title bar (mac.rs).
 [target.'cfg(target_os = "macos")'.dependencies]
+window-vibrancy = "0.8"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSApplication", "NSResponder", "NSWindow", "NSImage", "NSWorkspace"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSString", "NSFileManager", "NSDictionary", "NSValue", "NSError"] }

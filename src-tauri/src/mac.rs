@@ -31,3 +31,30 @@ pub fn hide_extension(path: &Path) -> bool {
     // SAFETY: the dictionary holds a file attribute key and an NSNumber, as the API expects.
     unsafe { NSFileManager::defaultManager().setAttributes_ofItemAtPath_error(&attrs, &file) }.is_ok()
 }
+
+/// The frosted title bar (Preferences ▸ Appearance): the desktop shows through
+/// the bar, heavily blurred, as in a Finder sidebar. A blur view goes behind
+/// the web view, and the web view stops painting its own background so the
+/// page's see-through bar lets it show. Off puts both back, so the window is
+/// exactly as before (nothing see-through costs anything while scrolling).
+pub fn set_glass(w: &tauri::WebviewWindow, on: bool) -> bool {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    use objc2_foundation::{NSNumber, NSString};
+    use window_vibrancy::{apply_vibrancy, clear_vibrancy, NSVisualEffectMaterial, NSVisualEffectState};
+    let _ = clear_vibrancy(w);
+    let ok = on && apply_vibrancy(w, NSVisualEffectMaterial::Sidebar, Some(NSVisualEffectState::FollowsWindowActiveState), None).is_ok();
+    let draws = !ok;
+    let _ = w.with_webview(move |wv| {
+        // SAFETY: inner() is the window's WKWebView, alive while the window is;
+        // with_webview runs this on the main thread. "drawsBackground" is the
+        // key WebKit reads for whether to paint a background behind the page.
+        unsafe {
+            let view: &AnyObject = &*(wv.inner() as *const AnyObject);
+            let value = NSNumber::new_bool(draws);
+            let key = NSString::from_str("drawsBackground");
+            let _: () = msg_send![view, setValue: &*value, forKey: &*key];
+        }
+    });
+    ok
+}
