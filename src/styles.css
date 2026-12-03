@@ -577,22 +577,27 @@ button.bx:hover { background: var(--surface); }
 }
 .toggle:hover { color: var(--text); }
 .toggle.on { color: var(--accent-text); background: var(--accent-soft); box-shadow: none; }
-/* Theme popover (hold the theme buttons): Sunset and the Light ↔ Dark slider. */
-.theme-pop { width: 210px; display: flex; flex-direction: column; gap: 10px; padding: 4px 4px 6px; }
+/* Theme popover (hold the theme buttons): Sunset, then the Light ↔ Dark slider, on one line. */
+.theme-pop { display: flex; align-items: center; gap: 8px; padding: 2px 8px 2px 2px; color: var(--muted); }
 .sunset-btn {
-  height: 30px; display: flex; align-items: center; gap: 8px; padding: 0 10px;
-  border-radius: 7px; color: var(--text-2);
-  box-shadow: inset 0 0 0 1px var(--line-strong);
-  transition: background var(--ease), color var(--ease), box-shadow var(--ease);
+  width: 28px; height: 26px; display: grid; place-items: center; flex: none;
+  border-radius: 6px; color: var(--muted);
+  transition: background var(--ease), color var(--ease);
 }
 .sunset-btn:hover { background: var(--surface); color: var(--text); }
-.sunset-btn.on { background: var(--accent-soft); color: var(--accent-text); box-shadow: inset 0 0 0 1px var(--accent); }
-.theme-pop .mix { display: flex; align-items: center; gap: 8px; color: var(--muted); padding: 0 2px; }
-.theme-pop .end { display: grid; place-items: center; }
+.sunset-btn.on { background: var(--accent-soft); color: var(--accent-text); }
+.theme-pop .sep { width: 1px; height: 16px; background: var(--line); flex: none; }
+.theme-pop .end { display: grid; place-items: center; flex: none; }
 .theme-pop input.slider {
-  flex: 1; width: auto; height: 6px; border-radius: 3px;
+  width: 120px; height: 4px; border-radius: 2px;
   background: linear-gradient(to right, #fcfbf8, #cdcac4 50%, #4f4c47 50%, #262624);
-  box-shadow: inset 0 0 0 1px var(--line-strong);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.theme-pop input.slider::-webkit-slider-thumb {
+  width: 10px; height: 10px;
+  /* Pale in every theme, so it shows at the dark end too. */
+  background: #f4f2eb;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.22), 0 1px 2px rgba(0, 0, 0, 0.18);
 }
 .small-btn { height: 28px; padding: 0 10px; border-radius: 7px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line-strong); font-size: 12px; white-space: nowrap; }
 .small-btn:hover { background: var(--surface-2); }

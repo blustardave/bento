@@ -1153,9 +1153,8 @@ export class App {
     let timer = 0, held = false;
     const open = () => {
       held = true;
-      const sunsetBtn = el("button", { class: "sunset-btn", title: "Sunset: keep the sheet light, with everything round it dark" });
+      const sunsetBtn = el("button", { class: "sunset-btn", title: "Sunset: keep the sheet light, with everything round it dark", "aria-label": "Sunset" });
       sunsetBtn.innerHTML = '<svg viewBox="0 0 16 16" width="16" height="16"><path d="M1.75 11.5h12.5M4.5 11.5a3.5 3.5 0 0 1 7 0M8 3.25v2M3.4 5.4l1.2 1.2M12.6 5.4l-1.2 1.2M5.25 14h5.5"/></svg>';
-      sunsetBtn.append(el("span", { text: "Sunset" }));
       const slider = el("input", { type: "range", min: "0", max: "100", step: "1", class: "slider", "aria-label": "Light to dark" }) as HTMLInputElement;
       const lo = el("span", { class: "end", title: "Light" }), hi = el("span", { class: "end", title: "Dark" });
       lo.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14"><circle cx="8" cy="8" r="2.75"/><path d="M8 1.75v1.5M8 12.75v1.5M1.75 8h1.5M12.75 8h1.5M3.6 3.6l1.05 1.05M11.35 11.35l1.05 1.05M3.6 12.4l1.05-1.05M11.35 4.65l1.05-1.05"/></svg>';
@@ -1173,7 +1172,7 @@ export class App {
         if (v <= 0) this.setTheme("light"); else if (v >= 1) this.setTheme("dark"); else this.setTheme("custom", v);
         slider.style.setProperty("--fill", `${slider.value}%`);
       });
-      const content = el("div", { class: "theme-pop" }, sunsetBtn, el("div", { class: "mix" }, lo, slider, hi));
+      const content = el("div", { class: "theme-pop" }, sunsetBtn, el("span", { class: "sep" }), lo, slider, hi);
       this.themePopSync = sync;
       sync();
       showPopover(box, content, () => { this.themePopSync = null; });
