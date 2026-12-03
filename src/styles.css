@@ -31,18 +31,18 @@
   --match: rgba(230, 180, 60, 0.28);
   --shadow: 0 1px 2px rgba(31, 30, 29, 0.06), 0 8px 24px rgba(31, 30, 29, 0.1);
   --scrim: rgba(31, 30, 29, 0.18);
-  /* The title bar: a shade deeper than the page so the two read apart. */
-  --chrome: #eae8e1;
-  --chrome-hover: #dfddd5;
-  --chrome-glass: rgba(236, 234, 227, 0.62);
+  /* The title and status bars: a little deeper than the sheet. */
+  --chrome: #eeede7;
+  --chrome-hover: #e6e5de;
   color-scheme: light;
 }
 
 [data-theme="dusk"] {
   /* Halfway between Light and Dark: a warm stone grey with light text. */
   --bg: #4f4c47;
-  --surface: #45433e;
-  --surface-2: #5b5852;
+  /* Panels and bars a step lighter than the page, as in Dark. */
+  --surface: #55524c;
+  --surface-2: #5d5a54;
   --raised: #5a5751;
   --line: #5c5953;
   --line-strong: #6d6a63;
@@ -61,9 +61,8 @@
   --match: rgba(240, 195, 90, 0.26);
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.2), 0 10px 30px rgba(0, 0, 0, 0.3);
   --scrim: rgba(0, 0, 0, 0.3);
-  --chrome: #3d3b37;
-  --chrome-hover: #4a4843;
-  --chrome-glass: rgba(40, 38, 35, 0.6);
+  --chrome: #57544e;
+  --chrome-hover: #5d5a54;
   color-scheme: dark;
 }
 
@@ -90,13 +89,16 @@
   --match: rgba(230, 180, 60, 0.22);
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 12px 32px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(255, 255, 255, 0.04);
   --scrim: rgba(0, 0, 0, 0.4);
-  --chrome: #1b1a19;
-  --chrome-hover: #2e2d2a;
-  --chrome-glass: rgba(10, 10, 9, 0.55);
+  /* The title and status bars: a little lighter than the sheet. */
+  --chrome: #302f2c;
+  --chrome-hover: #363532;
   color-scheme: dark;
 }
 
 * { box-sizing: border-box; }
+/* A part of the page with its own theme (Sunset's light sheet) needs its own
+   text colour too: inherited, it would be the dark theme's light text. */
+#main[data-theme] { color: var(--text); }
 
 html, body {
   margin: 0;
@@ -133,11 +135,6 @@ input, textarea { font: inherit; color: inherit; }
   /* The edge as a shadow, not a border, so the active tab can sit over it. */
   box-shadow: inset 0 -1px 0 var(--line);
 }
-/* Frosted (Mac, Preferences): the desktop shows through the bar, blurred
-   by the window itself; everything below the bar stays solid. */
-html.glass, html.glass body { background: transparent; }
-html.glass #app { background: linear-gradient(to bottom, transparent 40px, var(--bg) 40px); }
-html.glass #titlebar { background: var(--chrome-glass); }
 
 .logo-btn {
   width: 32px; height: 28px;
@@ -166,6 +163,7 @@ html.glass #titlebar { background: var(--chrome-glass); }
   flex: 0 1 auto;
   min-width: 70px;
   margin-bottom: 6px;
+  position: relative;
 }
 .tab:hover { background: var(--chrome-hover); color: var(--text); }
 .tab.active {
@@ -175,10 +173,16 @@ html.glass #titlebar { background: var(--chrome-glass); }
   border-radius: 8px 8px 0 0;
 }
 /* Only the active tab (or the one under the pointer) shows its close button;
-   an unsaved tab keeps its dot. */
-.tab:not(.active):not(:hover):not(.dirty) .x { visibility: hidden; }
+   an unsaved tab keeps its dot. Other tabs leave no gap for it: it floats
+   over the end of the name on hover, the name fading out beneath it. */
+.tab:not(.active):not(.dirty) { padding-right: 12px; }
+.tab:not(.active):not(.dirty) .x { position: absolute; right: 5px; top: 5px; opacity: 0; }
+.tab:not(.active):not(.dirty):hover .x { opacity: 1; }
+.tab:not(.active):not(.dirty):hover .name {
+  -webkit-mask-image: linear-gradient(to left, transparent 14px, #000 28px);
+  mask-image: linear-gradient(to left, transparent 14px, #000 28px);
+}
 .tab .name { overflow: hidden; text-overflow: ellipsis; line-height: 16px; height: 16px; }
-.tab.active .name { font-weight: 500; }
 .tab .x {
   width: 18px; height: 18px; flex: none;
   display: grid; place-items: center;
@@ -496,7 +500,7 @@ button.bx:hover { background: var(--surface); }
   justify-content: space-between;
   align-items: center;
   padding: 0 6px;
-  background: var(--surface);
+  background: var(--chrome); /* matches the title bar */
   border-top: 1px solid var(--line);
   color: var(--muted);
   font-size: 12px;
@@ -577,6 +581,9 @@ button.bx:hover { background: var(--surface); }
 }
 .toggle:hover { color: var(--text); }
 .toggle.on { color: var(--accent-text); background: var(--accent-soft); box-shadow: none; }
+/* Dragging the theme slider: no transitions, or they chase the colours and flicker. */
+html.theme-live *, html.theme-live *::before, html.theme-live *::after { transition: none !important; }
+
 /* Theme popover (hold the theme buttons): Sunset, then the Light ↔ Dark slider, on one line. */
 .theme-pop { display: flex; align-items: center; gap: 8px; padding: 2px 8px 2px 2px; color: var(--muted); }
 .sunset-btn {
@@ -585,19 +592,19 @@ button.bx:hover { background: var(--surface); }
   transition: background var(--ease), color var(--ease);
 }
 .sunset-btn:hover { background: var(--surface); color: var(--text); }
-.sunset-btn.on { background: var(--accent-soft); color: var(--accent-text); }
+.sunset-btn.on, .sunset-btn.on:hover { background: var(--accent-soft); color: var(--accent-text); }
+.theme-pop button:focus:not(:focus-visible) { outline: none; }
 .theme-pop .sep { width: 1px; height: 16px; background: var(--line); flex: none; }
 .theme-pop .end { display: grid; place-items: center; flex: none; }
 .theme-pop input.slider {
   width: 120px; height: 4px; border-radius: 2px;
-  background: linear-gradient(to right, #fcfbf8, #cdcac4 50%, #4f4c47 50%, #262624);
-  box-shadow: inset 0 0 0 1px var(--line);
+  background: linear-gradient(to right, #fcfbf8, #4f4c47 50%, #262624);
 }
 .theme-pop input.slider::-webkit-slider-thumb {
   width: 10px; height: 10px;
-  /* Pale in every theme, so it shows at the dark end too. */
+  /* Pale in every theme, so it shows at the dark end too; a soft shadow, no ring. */
   background: #f4f2eb;
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.22), 0 1px 2px rgba(0, 0, 0, 0.18);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
 }
 .small-btn { height: 28px; padding: 0 10px; border-radius: 7px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line-strong); font-size: 12px; white-space: nowrap; }
 .small-btn:hover { background: var(--surface-2); }

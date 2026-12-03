@@ -313,25 +313,6 @@ fn send_native_paste() {
     let _: bool = unsafe { msg_send![&*ns_app, sendAction: sel!(paste:), to: nil, from: nil] };
 }
 
-/// Match the window to the page's theme: the Mac's traffic lights and
-/// menus follow `dark` (None: follow the system, for the System theme —
-/// forcing it would also tell the page the system had changed), and `glass` turns the frosted title bar on or off
-/// (Mac only). Returns whether the bar is frosted.
-#[tauri::command]
-fn set_chrome(app: tauri::AppHandle, dark: Option<bool>, glass: bool) -> bool {
-    let Some(w) = app.get_webview_window("main") else { return false };
-    let _ = w.set_theme(dark.map(|d| if d { tauri::Theme::Dark } else { tauri::Theme::Light }));
-    #[cfg(target_os = "macos")]
-    {
-        mac::set_glass(&w, glass)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = glass;
-        false
-    }
-}
-
 /// Set once the page has asked to be seen.
 static REVEALED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -490,7 +471,6 @@ fn main() {
             write_file,
             launch_files,
             reveal_window,
-            set_chrome,
             recovery_dir,
             list_recovery,
             remove_file,

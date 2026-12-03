@@ -164,14 +164,6 @@ export const windowControls = {
   async destroy() { if (isTauri) (await win()).destroy(); },
   /** Reveal the window (it starts hidden so it can open already in place). */
   /** Show the (initially hidden) window and bring Bento to the front. */
-  /** Match the window to the theme (Mac traffic lights) and turn the frosted title bar on/off. True if frosted. */
-  async setChrome(dark: boolean | null, glass: boolean): Promise<boolean> {
-    if (!isTauri) return false;
-    try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      return await invoke<boolean>("set_chrome", { dark, glass });
-    } catch (e) { console.warn(e); return false; }
-  },
   async show() { if (isTauri) { const { invoke } = await import("@tauri-apps/api/core"); await invoke("reveal_window"); } },
   async setTitle(t: string) { if (isTauri) (await win()).setTitle(t); else document.title = t; },
   async isMaximized() { return isTauri ? (await win()).isMaximized() : false; },
