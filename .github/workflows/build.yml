@@ -34,7 +34,7 @@ jobs:
     outputs:
       releaseId: ${{ steps.release.outputs.releaseId }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Check the update-signing key is set
         shell: bash
@@ -104,7 +104,7 @@ jobs:
     permissions:
       contents: write # adds files to the draft release and publishes it
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set version to 0.1.${{ github.run_number }}
         run: node scripts/set-version.mjs 0.1.${{ github.run_number }}
