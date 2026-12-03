@@ -91,7 +91,8 @@ const para = (text: string, attrs?: object) => ({ type: "paragraph", ...(attrs ?
     ok(await tryOpen(page([])), "an empty document is refused (it must hold a block)");
     ok(await tryOpen({ format: "bento", version: 3, kind: "page" }), "a page with no contents is refused");
     let deep: object = para("x");
-    for (let i = 0; i < 5000; i++) deep = { type: "blockquote", content: [deep] };
+    // Deeper than Bento allows (200), but not so deep that writing the test file overflows Windows' smaller stack.
+    for (let i = 0; i < 1000; i++) deep = { type: "blockquote", content: [deep] };
     ok(await tryOpen(page([deep])), "absurd nesting is refused without blowing the stack");
     ok(await tryOpen(page([para("x".repeat(21_000_000))])), "absurdly long text is refused");
     const newer = await tryOpen({ format: "bento", version: 4, kind: "page" });
