@@ -27,6 +27,8 @@ import { CHART_TYPES, chartData, dataRegion, parseRange, rangeText } from "./cha
 import type { ChartObject, ChartType, ShapeObject, ShapeType, SheetObject } from "./doc";
 import { appVersion, initUpdater } from "./updater";
 import { ICONS } from "./icons";
+import { PageEditor } from "./pages";
+import { PageModel, pageCounts } from "./pagemodel";
 import { MAX_COLS, basename, cellName, clamp, colIndex, colName, el, formatInt, formatStat, maxOf, nextFrame, parseNum } from "./util";
 import { cmdKey, isAltGr, isMac, keys, localiseTitles, osName } from "./platform";
 import { WheelZoom } from "./wheelzoom";
@@ -45,6 +47,13 @@ export class App {
   find: FindPanel;
   objects!: ObjectLayer;
   private untitled = 0;
+  private untitledPages = 0;
+  /** Bento Pages' editor, shown in place of the grid when a page's tab is open. */
+  pages!: PageEditor;
+  /** The sheet toolbar's buttons, kept while a page's toolbar is in #toolbar. */
+  private sheetTools: HTMLElement[] = [];
+  private mode: "sheet" | "page" = "sheet";
+  private pageStatusFrame = 0;
   private statsTimer = 0;
   private cellInput = $("cell-input") as HTMLInputElement;
   private tools: Record<string, ToolButton> = {};
@@ -95,6 +104,11 @@ export class App {
     });
     this.find = new FindPanel(this.grid, () => this.active, () => this.onChange());
     this.buildToolbar();
+    this.sheetTools = [...$("toolbar").children] as HTMLElement[];
+    this.pages = new PageEditor($("main"), {
+      onChange: (b) => this.pageChanged(b),
+      onUpdate: () => this.pageStatus(),
+    });
     this.bindChrome();
     this.bindKeys();
     this.bindCellBar();
@@ -183,7 +197,54 @@ export class App {
     this.grid.setDoc(doc);
     this.render();
     this.onSelection();
-    this.grid.focus();
+    if (this.isPage(doc)) this.pages.focus(); else this.grid.focus();
+  }
+
+  /** Whether this tab (default: the open one) is a Bento page rather than a sheet. */
+  isPage(d: Doc | null = this.active): boolean {
+    return !!d && d.book.kind === "page" && !!d.book.page;
+  }
+
+  /** Show the page editor or the grid, and the toolbar that goes with it. */
+  private syncMode() {
+    const page = this.isPage();
+    if (page) this.pages.show(this.active!.book);
+    else if (this.pages.book) this.pages.hide();
+    const mode = page ? "page" : "sheet";
+    if (mode === this.mode) return;
+    this.mode = mode;
+    $("app").classList.toggle("page-mode", page);
+    const bar = $("toolbar");
+    bar.replaceChildren(...(page ? this.pages.toolbar() : this.sheetTools));
+    bar.setAttribute("aria-label", page ? "Page tools" : "Sheet tools");
+    bar.scrollLeft = 0;
+    if (this.find.isOpen) this.find.close();
+  }
+
+  /** A page was edited: show it as unsaved (once, not on every key). */
+  private pageChanged(book: Book) {
+    const tab = document.querySelector("#tabs .tab.active");
+    if (this.active?.book === book && tab && tab.classList.contains("dirty") !== book.dirty) this.render();
+  }
+
+  /** Words and characters in the status bar, for the open page. */
+  private pageStatus() {
+    cancelAnimationFrame(this.pageStatusFrame);
+    this.pageStatusFrame = requestAnimationFrame(() => {
+      const d = this.active;
+      if (!d || !this.isPage(d)) return;
+      const doc = (d.book.page as PageModel).doc;
+      const { words, chars } = pageCounts(doc);
+      const sel = this.pages.view.state.selection;
+      const dims = $("status-dims");
+      dims.textContent = "";
+      if (!sel.empty) {
+        const picked = pageCounts(doc.cut(sel.from, sel.to)).words;
+        dims.append(el("span", { class: "item", text: `${formatInt(picked)} of ${formatInt(words)} ${words === 1 ? "word" : "words"}` }));
+      } else {
+        dims.append(el("span", { class: "item", text: `${formatInt(words)} ${words === 1 ? "word" : "words"} · ${formatInt(chars)} ${chars === 1 ? "character" : "characters"}` }));
+      }
+    });
   }
 
   /** Every sheet asks the grid to measure tall rows (wrapped text, big fonts). */
@@ -200,6 +261,16 @@ export class App {
     const base = book.sheets[0];
     if (base) { d.delim = base.delim; d.eol = base.eol; d.encoding = base.encoding; d.bom = base.bom; }
     return d;
+  }
+
+  /** A new, empty Bento page. */
+  newPage() {
+    this.untitledPages++;
+    const d = this.makeDoc(this.untitledPages === 1 ? "Untitled page.bento" : `Untitled page ${this.untitledPages}.bento`, null);
+    d.book.kind = "page";
+    d.book.page = new PageModel();
+    this.docs.push(d);
+    this.activate(d);
   }
 
   newDoc() {
@@ -269,6 +340,7 @@ export class App {
       if (this.active === doc) this.activate(shown);
       this.render();
       this.onSelection();
+      if (this.active === shown && this.isPage(shown)) this.pages.focus();
       return;
     }
     let dec = decodeBytes(bytes);
@@ -350,7 +422,7 @@ export class App {
 
   /** A saved .bento's Finder icon: a picture of its first sheet (Mac only). */
   private async finderPreview(book: Book, path: string) {
-    if (!isMac || !isTauri || !isBentoPath(path)) return;
+    if (!isMac || !isTauri || !isBentoPath(path) || book.kind === "page") return;
     try {
       const png = await sheetPreview(book);
       if (png) await setFilePreview(path, png);
@@ -540,6 +612,7 @@ export class App {
    * remembered with the file.
    */
   async exportCsv(doc: Doc | null = this.active): Promise<boolean> {
+    if (this.isPage(doc)) return false;
     if (!doc || doc.loading !== null) return false;
     if (this.grid.editing && this.active === doc) this.grid.commitEdit();
     // Export settings are remembered separately: they mustn't change how
@@ -915,6 +988,7 @@ export class App {
   /* ------------------------------- rendering ------------------------------- */
 
   render() {
+    this.syncMode();
     this.renderTabs();
     this.renderEmpty();
     this.renderLoading();
@@ -979,12 +1053,14 @@ export class App {
     const book = d.book;
     const path = book.path;
     const ext = (path ?? d.name).split(".").pop()!.toLowerCase();
-    const kind = !path ? "New sheet" : ext === "bento" ? "Bento sheet" : ext === "csv" ? "CSV file" : ext === "tsv" || ext === "tab" ? "TSV file" : "Text file";
+    const page = this.isPage(d);
+    const kind = !path ? (page ? "New page" : "New sheet") : ext === "bento" ? (page ? "Bento page" : "Bento sheet") : ext === "csv" ? "CSV file" : ext === "tsv" || ext === "tab" ? "TSV file" : "Text file";
     const dir = path ? path.replace(/[\\/][^\\/]*$/, "").replace(/^(\/Users\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)(?=[\\/]|$)/, "~") : "";
     const where = path ? `${kind} · ${dir || "/"}` : "Not saved yet";
     const header = d.freezeHeader && d.rows.length ? 1 : 0;
     const rows = Math.max(0, d.rows.length - header);
-    const stats = [
+    const counts = page ? pageCounts((book.page as PageModel).doc) : null;
+    const stats = counts ? `${formatInt(counts.words)} ${counts.words === 1 ? "word" : "words"} · ${formatInt(counts.chars)} ${counts.chars === 1 ? "character" : "characters"}` : [
       book.sheets.length > 1 ? `${book.sheets.length} sheets` : "",
       `${formatInt(rows)} ${rows === 1 ? "row" : "rows"}`,
       `${formatInt(d.cols)} ${d.cols === 1 ? "column" : "columns"}`,
@@ -992,7 +1068,7 @@ export class App {
     const size = book.bytes !== null && path ? fileSize(book.bytes) + (book.dirty ? " on disk · unsaved changes" : " on disk") : book.dirty ? "Unsaved changes" : "";
     const card = el("div", { class: "tab-card", role: "tooltip" },
       el("div", { class: "top" }, el("div", { class: "t", text: d.name }), el("div", { class: "s", text: where, title: path ?? "" })),
-      el("div", { class: "row" }, msym(TABLE_ICON, 16), el("span", { text: stats })),
+      el("div", { class: "row" }, msym(page ? PAGE_ICON : TABLE_ICON, 16), el("span", { text: stats })),
       size ? el("div", { class: "row" }, msym(DISK_ICON, 16), el("span", { text: size })) : null,
     );
     document.body.append(card);
@@ -1013,14 +1089,17 @@ export class App {
     if (!show) return;
     box.textContent = "";
     // The start screen is a bento box: the same three compartments as the
-    // logo. New sheet takes the tall one, Open the top right, and recent
-    // files (or a drop hint) the bottom right.
-    const blank = el("button", { class: "bx new" },
-      newSheetArt(),
-      el("span", { class: "t" }, "New sheet", el("kbd", { text: keys("Ctrl+N") })));
+    // logo. New page / New sheet take the tall one, Open the top right, and
+    // recent files (or a drop hint) the bottom right.
+    const newPage = el("button", { class: "opt page" }, "New page", el("kbd", { text: keys("Ctrl+Shift+N") }));
+    const newSheet = el("button", { class: "opt sheet" }, "New sheet", el("kbd", { text: keys("Ctrl+N") }));
+    newPage.addEventListener("click", () => this.newPage());
+    newSheet.addEventListener("click", () => this.newDoc());
+    const blank = el("div", { class: "bx create" },
+      newSheetArt(), newPageArt(),
+      el("div", { class: "opts" }, newPage, el("span", { class: "vsep" }), newSheet));
     const open = el("button", { class: "bx open", title: "CSV, TSV or Bento sheet" },
       el("span", { class: "t" }, "Open a file", el("kbd", { text: keys("Ctrl+O") })));
-    blank.addEventListener("click", () => this.newDoc());
     open.addEventListener("click", () => this.openDialog());
     const recent = this.recent();
     const shelf = el("div", { class: "bx recent" });
@@ -1064,6 +1143,7 @@ export class App {
     // into a cell.
     if (!this.renamingSheet) left.textContent = "";
     if (!d || d.loading !== null) { $("status-stats").textContent = ""; return; }
+    if (this.isPage(d)) { $("status-stats").textContent = ""; this.pageStatus(); return; }
     if (!this.renamingSheet) this.renderSheetTabs(left);
     if (d.isFiltered()) {
       const b = el("button", { class: "item accent", text: "Clear filters", title: "Show all rows" });
@@ -1085,7 +1165,7 @@ export class App {
       const right = $("status-stats");
       right.textContent = "";
       const d = this.active;
-      if (!d || d.loading !== null) return;
+      if (!d || d.loading !== null || this.isPage(d)) return;
       const rects = allRects(d.sel);
       const cells = rects.reduce((n, s) => n + (s.r1 - s.r0 + 1) * (s.c1 - s.c0 + 1), 0);
       if (cells <= 1) return;
@@ -1461,31 +1541,35 @@ export class App {
 
   private appMenu() {
     const d = this.active;
+    const page = this.isPage(d);
     const btn = $("menu-btn");
     const r = btn.getBoundingClientRect();
     btn.classList.add("open");
     const recent = this.recent().filter((p) => !this.docs.some((x) => x.path === p)).slice(0, 5);
     const items: MenuItem[] = [
       { label: "New sheet", key: keys("Ctrl+N"), action: () => this.newDoc() },
+      { label: "New page", key: keys("Ctrl+Shift+N"), action: () => this.newPage() },
       { label: "Open…", key: keys("Ctrl+O"), action: () => this.openDialog() },
       ...(recent.length ? [{ heading: "Recent" } as MenuItem, ...recent.map((p) => ({ label: basename(p), action: () => this.open([{ name: basename(p), path: p }]) }))] : []),
       "sep",
       { label: "Save", key: keys("Ctrl+S"), disabled: !d, action: () => this.save() },
       { label: "Save as…", key: keys("Ctrl+Shift+S"), disabled: !d, action: () => this.save(d, true) },
-      { label: "Export as CSV…", key: keys("Ctrl+E"), disabled: !d, action: () => this.exportCsv(d) },
+      { label: "Export as CSV…", key: keys("Ctrl+E"), disabled: !d || page, action: () => this.exportCsv(d) },
       ...(d?.source && !isBentoPath(d.source.name) ? [{ label: "Reopen CSV with other settings…", disabled: d.book.dirty, action: () => this.reopenCsv() } as MenuItem] : []),
       { label: "Close tab", key: keys("Ctrl+W"), disabled: !d, action: () => d && this.closeDoc(d) },
-      "sep",
-      { label: "Find", key: keys("Ctrl+F"), disabled: !d, action: () => this.find.open(false) },
-      { label: "Find and replace", key: keys("Ctrl+H"), disabled: !d, action: () => this.find.open(true) },
-      "sep",
-      { label: "Unfreeze rows and columns", disabled: !d || (!d.frozenRows && !d.frozenCols), action: () => { d!.setFrozen(0, 0); this.afterFreeze(); } },
-      { label: "Clear all filters", disabled: !d?.isFiltered(), action: () => { d!.clearFilters(); this.afterStructure(); } },
-      { label: "Unhide all columns", disabled: !d?.hidden.size, action: () => { d!.setColumnsHidden("all", false); this.onChange(); } },
+      ...(page ? [] : [
+        "sep",
+        { label: "Find", key: keys("Ctrl+F"), disabled: !d, action: () => this.find.open(false) },
+        { label: "Find and replace", key: keys("Ctrl+H"), disabled: !d, action: () => this.find.open(true) },
+        "sep",
+        { label: "Unfreeze rows and columns", disabled: !d || (!d.frozenRows && !d.frozenCols), action: () => { d!.setFrozen(0, 0); this.afterFreeze(); } },
+        { label: "Clear all filters", disabled: !d?.isFiltered(), action: () => { d!.clearFilters(); this.afterStructure(); } },
+        { label: "Unhide all columns", disabled: !d?.hidden.size, action: () => { d!.setColumnsHidden("all", false); this.onChange(); } },
+      ] as MenuItem[]),
       "sep",
       { label: "Preferences…", key: keys("Ctrl+,"), action: () => this.preferences() },
       { label: "Keyboard shortcuts", key: "F1", action: () => this.shortcuts() },
-      { label: "About Bento", action: async () => modal("Bento", `Version ${await appVersion()}\nA minimal, fast CSV editor.\nUpdates install automatically.\nAutoSave is ${autoSaveEnabled() ? "on" : "off"} (Preferences).`, [{ label: "Close", value: true, primary: true }]) },
+      { label: "About Bento", action: async () => modal("Bento", `Version ${await appVersion()}\nSheets and pages, minimal and fast.\nUpdates install automatically.\nAutoSave is ${autoSaveEnabled() ? "on" : "off"} (Preferences).`, [{ label: "Close", value: true, primary: true }]) },
     ];
     showMenu(items, r.left, r.bottom + 4, () => btn.classList.remove("open"));
   }
@@ -1665,8 +1749,13 @@ export class App {
         ["Delete rows or columns", keys("Ctrl+Alt+−")], ["Next sheet", keys("Ctrl+PgDn")], ["Previous sheet", keys("Ctrl+PgUp")],
         ["Tick checkboxes", "Space"], ["Open a dropdown", keys("Alt+↓")],
       ]],
+      ["Pages", [
+        ["Normal text", keys("Ctrl+Alt+0")], ["Heading 1–3", keys("Ctrl+Alt+1") + "–3"], ["Justify", keys("Ctrl+Shift+J")],
+        ["Bulleted list", keys("Ctrl+Shift+8")], ["Numbered list", keys("Ctrl+Shift+7")], ["Indent / outdent", "Tab / ⇧Tab"],
+        ["Strikethrough", keys("Ctrl+Shift+X")], ["Line break", "⇧Enter"],
+      ]],
       ["Files & view", [
-        ["New", keys("Ctrl+N")], ["Open", keys("Ctrl+O")], ["Save", keys("Ctrl+S")], ["Save as", keys("Ctrl+Shift+S")], ["Export CSV", keys("Ctrl+E")],
+        ["New sheet", keys("Ctrl+N")], ["New page", keys("Ctrl+Shift+N")], ["Open", keys("Ctrl+O")], ["Save", keys("Ctrl+S")], ["Save as", keys("Ctrl+Shift+S")], ["Export CSV", keys("Ctrl+E")],
         ["Find", keys("Ctrl+F")], ["Find and replace", keys("Ctrl+H")], ["Next file", keys("Ctrl+Tab")], ["Close file", keys("Ctrl+W")],
         ["Zoom", keys("~Ctrl + scroll")], ["Show / hide the toolbar", keys("Ctrl+J")], ["Preferences", keys("Ctrl+,")],
       ]],
@@ -2611,6 +2700,14 @@ export class App {
     else if (a.kind === "scale") this.setZoom(this.grid.zoom * a.factor);
   }
 
+  /** Control+Tab: the next (or previous) tab. */
+  private cycleTabs(dir: 1 | -1) {
+    const d = this.active;
+    if (this.docs.length < 2 || !d) return;
+    const i = this.docs.indexOf(d);
+    this.activate(this.docs[(i + dir + this.docs.length) % this.docs.length]);
+  }
+
   private bindKeys() {
     window.addEventListener("keydown", (e) => {
       // AltGr types characters (\ ] @ € …) on many keyboards: let it.
@@ -2624,9 +2721,22 @@ export class App {
         e.preventDefault();
         if (!(ctrl && e.shiftKey && k === "r" && d)) return;
       }
+      // A page: the editor handles editing keys itself; only app-wide shortcuts here.
+      if (d && this.isPage(d)) {
+        if (ctrl && k === "n") { e.preventDefault(); if (e.shiftKey) this.newPage(); else this.newDoc(); }
+        else if (ctrl && k === "o") { e.preventDefault(); this.openDialog(); }
+        else if (ctrl && k === "s") { e.preventDefault(); this.save(d, e.shiftKey); }
+        else if (ctrl && k === "w") { e.preventDefault(); this.closeDoc(d); }
+        else if (ctrl && !e.altKey && !e.shiftKey && k === "j") { e.preventDefault(); this.setToolbar(document.getElementById("app")!.classList.contains("toolbar-hidden")); }
+        else if (e.ctrlKey && e.key === "Tab") { e.preventDefault(); this.cycleTabs(e.shiftKey ? -1 : 1); }
+        else if (e.key === "F1") { e.preventDefault(); this.shortcuts(); }
+        else if (ctrl && e.key === ",") { e.preventDefault(); this.preferences(); }
+        else if (document.activeElement === document.body && !ctrl && !e.altKey) this.pages.focus();
+        return;
+      }
       const typing = (() => { const a = document.activeElement; return a instanceof HTMLInputElement || a instanceof HTMLSelectElement || a === this.grid.editor; })();
       if (ctrl && k === "a" && d && !typing && !e.defaultPrevented) { e.preventDefault(); this.grid.selectAll(); this.grid.focus(); }
-      else if (ctrl && k === "n") { e.preventDefault(); this.newDoc(); }
+      else if (ctrl && k === "n") { e.preventDefault(); if (e.shiftKey) this.newPage(); else this.newDoc(); }
       else if (ctrl && k === "o") { e.preventDefault(); this.openDialog(); }
       else if (ctrl && k === "s") { e.preventDefault(); this.save(d, e.shiftKey); }
       else if (ctrl && !e.shiftKey && k === "e") { e.preventDefault(); this.exportCsv(d); }
@@ -2657,10 +2767,7 @@ export class App {
       else if (ctrl && k === "h" && (!isMac || e.shiftKey)) { e.preventDefault(); if (d) this.find.open(true); }
       else if (e.ctrlKey && e.key === "Tab") { // Control+Tab on a Mac too
         e.preventDefault();
-        if (this.docs.length > 1 && d) {
-          const i = this.docs.indexOf(d);
-          this.activate(this.docs[(i + (e.shiftKey ? -1 : 1) + this.docs.length) % this.docs.length]);
-        }
+        this.cycleTabs(e.shiftKey ? -1 : 1);
       }
       else if (ctrl && (e.key === "=" || e.key === "+")) { e.preventDefault(); this.stepZoom(1); }
       else if (ctrl && !e.altKey && e.key === "-") { e.preventDefault(); this.stepZoom(-1); }
@@ -2692,7 +2799,9 @@ export class App {
     window.addEventListener("pointerup", () => {
       setTimeout(() => {
         const a = document.activeElement;
-        if (this.active && (!a || a === document.body || a.tagName === "BUTTON") && !document.querySelector(".scrim,.menu,.filter")) this.grid.focus();
+        if (this.active && (!a || a === document.body || a.tagName === "BUTTON") && !document.querySelector(".scrim,.menu,.filter")) {
+          if (this.isPage()) this.pages.focus(); else this.grid.focus();
+        }
       });
     });
     window.addEventListener("blur", () => { closeMenus(); this.hideTabCard(true); });
@@ -2714,7 +2823,24 @@ function newSheetArt(): SVGElement {
   for (let x = 81; x < 324; x += 81) lines += `<path d="M${x} 0V300"/>`;
   for (let y = 32; y < 300; y += 32) lines += `<path d="M0 ${y}H324"/>`;
   const wrap = document.createElement("span");
-  wrap.innerHTML = `<svg class="art" viewBox="0 0 324 300" preserveAspectRatio="xMinYMin slice" aria-hidden="true"><g class="lines">${lines}</g><rect class="sel" x="81" y="64" width="81" height="32" rx="1"/><circle class="handle" cx="162" cy="96" r="2.6"/></svg>`;
+  wrap.innerHTML = `<svg class="art sheet" viewBox="0 0 324 300" preserveAspectRatio="xMinYMin slice" aria-hidden="true"><g class="lines">${lines}</g><rect class="sel" x="81" y="64" width="81" height="32" rx="1"/><circle class="handle" cx="162" cy="96" r="2.6"/></svg>`;
+  return wrap.firstElementChild as SVGElement;
+}
+
+/** Lines of text with a heading, one phrase picked out and the cursor after it: the picture for "New page". */
+function newPageArt(): SVGElement {
+  const line = (x: number, y: number, w: number, cls = "txt") => `<rect class="${cls}" x="${x}" y="${y}" width="${w}" height="6" rx="3"/>`;
+  const body = [
+    `<rect class="head" x="34" y="34" width="132" height="11" rx="5.5"/>`,
+    line(34, 66, 252), line(34, 82, 236), line(34, 98, 262), line(34, 114, 148),
+    line(34, 142, 240), line(34, 158, 56),
+    `<rect class="hl" x="95" y="152" width="96" height="18" rx="3"/>`, line(100, 158, 86, "hl-txt"), line(196, 158, 92),
+    line(34, 174, 228), line(34, 190, 120),
+    `<rect class="caret" x="158" y="186" width="1.75" height="14" rx="0.875"/>`,
+    line(34, 218, 258), line(34, 234, 244), line(34, 250, 200),
+  ].join("");
+  const wrap = document.createElement("span");
+  wrap.innerHTML = `<svg class="art page" viewBox="0 0 324 300" preserveAspectRatio="xMinYMin slice" aria-hidden="true">${body}</svg>`;
   return wrap.firstElementChild as SVGElement;
 }
 
@@ -2726,6 +2852,8 @@ function msym(paths: string, size: number, cls = ""): SVGElement {
 }
 /* table_chart and hard_drive_2 (Material Symbols Rounded), for the tab hover card. */
 const TABLE_ICON = '<path d="M757.13-111.87H202.87q-37.78 0-64.39-26.61t-26.61-64.39v-554.26q0-37.78 26.61-64.39t64.39-26.61h554.26q37.78 0 64.39 26.61t26.61 64.39v554.26q0 37.78-26.61 64.39t-64.39 26.61ZM202.87-639.28h554.26v-117.85H202.87v117.85Zm98.33 80h-98.33v356.41h98.33v-356.41Zm357.6 0v356.41h98.33v-356.41H658.8Zm-80 0H381.2v356.41h197.6v-356.41Z"/>';
+/* description (Material Symbols Rounded): a page. */
+const PAGE_ICON = '<path d="M361.91-239.28h236.42q17.71 0 29.69-12.05T640-281.2q0-17.71-11.98-29.69t-29.69-11.98H361.67q-17.71 0-29.69 11.98Q320-298.9 320-281.19t12.05 29.81q12.05 12.1 29.86 12.1Zm0-160h236.42q17.71 0 29.69-12.05T640-441.2q0-17.71-11.98-29.69t-29.69-11.98H361.67q-17.71 0-29.69 11.98Q320-458.9 320-441.19t12.05 29.81q12.05 12.1 29.86 12.1ZM242.87-71.87q-37.78 0-64.39-26.61t-26.61-64.39v-634.26q0-37.78 26.61-64.39t64.39-26.61H525.8q18.22 0 34.72 6.84 16.5 6.83 29.18 19.51L781.78-669.7q12.68 12.68 19.51 29.18 6.84 16.5 6.84 34.72v442.93q0 37.78-26.61 64.39t-64.39 26.61H242.87Zm274.26-570.76v-154.5H242.87v634.26h474.26v-434.26h-154.5q-19.15 0-32.33-13.17-13.17-13.18-13.17-32.33Zm-274.26-154.5V-597.13v-200 634.26-634.26Z"/>';
 const DISK_ICON = '<path d="M551.39-202.87q17.81 0 29.86-12.22 12.05-12.21 12.05-29.81 0-17.6-12.05-29.7-12.05-12.1-29.86-12.1t-29.86 12.05q-12.05 12.05-12.05 29.87 0 17.48 12.05 29.69 12.05 12.22 29.86 12.22Zm123.95 0q17.59 0 29.69-12.22 12.1-12.21 12.1-29.81 0-17.6-12.05-29.7-12.05-12.1-29.86-12.1-17.48 0-29.7 12.05-12.22 12.05-12.22 29.87 0 17.48 12.22 29.69 12.22 12.22 29.82 12.22ZM111.87-448.13v-349q0-37.78 26.61-64.39t64.39-26.61h554.26q37.78 0 64.39 26.61t26.61 64.39v349h-91v-349H202.87v349h-91Zm91 91v194.26h554.26v-194.26H202.87Zm0 285.26q-37.78 0-64.39-26.61t-26.61-64.39v-285.26h736.26v285.26q0 37.78-26.61 64.39t-64.39 26.61H202.87Zm0-376.26h554.26-554.26Zm0 91h554.26-554.26Z"/>';
 
 async function writeSized(book: Book, path: string, bytes: Uint8Array) {

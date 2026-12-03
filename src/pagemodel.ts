@@ -1,0 +1,151 @@
+/**
+ * Bento Pages: what a page can hold, and its contents in a Book.
+ *
+ * A page is a ProseMirror document. The schema is deliberately small:
+ * paragraphs and headings (each with an alignment), quotes, bulleted and
+ * numbered lists, dividers and line breaks; bold, italic, underline,
+ * strikethrough. No links, images or raw HTML yet, so nothing in a page can
+ * reach out of it. Everything read from a file goes through the schema
+ * (`Node.fromJSON` refuses unknown kinds of content) and attributes are
+ * checked against short whitelists.
+ *
+ * This file has no editor UI (that's pages.ts), so the file format and the
+ * tests can use it without a page on screen.
+ */
+import { Schema, Node as PMNode, type NodeSpec, type MarkSpec, type Attrs } from "prosemirror-model";
+import { EditorState } from "prosemirror-state";
+import { addListNodes } from "prosemirror-schema-list";
+import type { PageContent } from "./doc";
+
+export type Align = "left" | "center" | "right" | "justify";
+const ALIGNS = new Set<string>(["left", "center", "right", "justify"]);
+const align = (v: unknown): Align => (typeof v === "string" && ALIGNS.has(v) ? (v as Align) : "left");
+const alignStyle = (a: unknown) => (align(a) === "left" ? {} : { style: `text-align: ${align(a)}` });
+const alignFromDOM = (dom: HTMLElement) => align(dom.style.textAlign);
+
+const nodes: Record<string, NodeSpec> = {
+  doc: { content: "block+" },
+  paragraph: {
+    content: "inline*", group: "block",
+    attrs: { align: { default: "left", validate: (v: unknown) => { if (!ALIGNS.has(v as string)) throw new RangeError("align"); } } },
+    parseDOM: [{ tag: "p", getAttrs: (dom) => ({ align: alignFromDOM(dom as HTMLElement) }) }],
+    toDOM: (n) => ["p", alignStyle(n.attrs.align), 0],
+  },
+  heading: {
+    content: "inline*", group: "block", defining: true,
+    attrs: {
+      level: { default: 1, validate: (v: unknown) => { if (v !== 0 && v !== 1 && v !== 2 && v !== 3) throw new RangeError("level"); } },
+      align: { default: "left", validate: (v: unknown) => { if (!ALIGNS.has(v as string)) throw new RangeError("align"); } },
+    },
+    // Level 0 is the page's title.
+    parseDOM: [
+      { tag: "h1.title", getAttrs: (dom) => ({ level: 0, align: alignFromDOM(dom as HTMLElement) }) },
+      ...[1, 2, 3].map((level) => ({ tag: `h${level}`, getAttrs: (dom: HTMLElement | string) => ({ level, align: alignFromDOM(dom as HTMLElement) }) })),
+      // Pasted h4–h6 become the smallest heading.
+      ...[4, 5, 6].map((l) => ({ tag: `h${l}`, getAttrs: (dom: HTMLElement | string) => ({ level: 3, align: alignFromDOM(dom as HTMLElement) }) })),
+    ],
+    toDOM: (n) => n.attrs.level === 0
+      ? ["h1", { class: "title", ...alignStyle(n.attrs.align) }, 0]
+      : [`h${n.attrs.level}`, alignStyle(n.attrs.align), 0],
+  },
+  blockquote: {
+    content: "block+", group: "block", defining: true,
+    parseDOM: [{ tag: "blockquote" }],
+    toDOM: () => ["blockquote", 0],
+  },
+  horizontal_rule: {
+    group: "block",
+    parseDOM: [{ tag: "hr" }],
+    toDOM: () => ["hr"],
+  },
+  text: { group: "inline" },
+  hard_break: {
+    inline: true, group: "inline", selectable: false,
+    parseDOM: [{ tag: "br" }],
+    toDOM: () => ["br"],
+  },
+};
+
+const marks: Record<string, MarkSpec> = {
+  strong: {
+    parseDOM: [
+      { tag: "strong" },
+      // Google Docs wraps pasted text in <b style="font-weight: normal">.
+      { tag: "b", getAttrs: (node) => (node as HTMLElement).style.fontWeight !== "normal" && null },
+      { style: "font-weight=400", clearMark: (m) => m.type.name === "strong" },
+      { style: "font-weight", getAttrs: (v) => /^(bold(er)?|[5-9]\d{2,})$/.test(v as string) && null },
+    ],
+    toDOM: () => ["strong", 0],
+  },
+  em: {
+    parseDOM: [{ tag: "i" }, { tag: "em" }, { style: "font-style=italic" }, { style: "font-style=normal", clearMark: (m) => m.type.name === "em" }],
+    toDOM: () => ["em", 0],
+  },
+  underline: {
+    parseDOM: [{ tag: "u" }, { style: "text-decoration", getAttrs: (v) => /underline/.test(v as string) && null }],
+    toDOM: () => ["u", 0],
+  },
+  strike: {
+    parseDOM: [{ tag: "s" }, { tag: "del" }, { tag: "strike" }, { style: "text-decoration", getAttrs: (v) => /line-through/.test(v as string) && null }],
+    toDOM: () => ["s", 0],
+  },
+};
+
+const base = new Schema({ nodes, marks });
+const listNodes = addListNodes(base.spec.nodes, "paragraph block*", "block");
+const ordered = listNodes.get("ordered_list")!;
+export const schema = new Schema({
+  // A numbered list's starting number, checked like everything else.
+  nodes: listNodes.update("ordered_list", { ...ordered, attrs: { order: { default: 1, validate: (v: unknown) => { if (!Number.isInteger(v) || (v as number) < 0 || (v as number) > 1e6) throw new RangeError("order"); } } } }),
+  marks: base.spec.marks,
+});
+
+/** The most a page may hold, in characters, when read from a file (about 5,000 printed pages). */
+export const MAX_PAGE_CHARS = 20_000_000;
+
+/** A page's contents in a Book: the editor state, plus counters for "unsaved changes". */
+export class PageModel implements PageContent {
+  state: EditorState;
+  version = 0;
+  savedVersion = 0;
+  constructor(doc?: PMNode) {
+    this.state = EditorState.create({ schema, doc: doc ?? emptyPage() });
+  }
+  toJSON(): unknown { return this.state.doc.toJSON(); }
+  get doc(): PMNode { return this.state.doc; }
+}
+
+export function emptyPage(): PMNode {
+  return schema.node("doc", null, [schema.node("paragraph")]);
+}
+
+/**
+ * Read a page from a file. Anything the schema doesn't know, or that breaks
+ * its rules (a list item outside a list, an alignment of "javascript:"…),
+ * throws; the caller says the file is damaged.
+ */
+export function pageFromJSON(json: unknown): PMNode {
+  if (!json || typeof json !== "object") throw new Error("not a page");
+  let chars = 0;
+  // Count text first: a crafted file shouldn't get to build a gigantic document.
+  const walk = (n: unknown, depth: number) => {
+    if (depth > 200) throw new Error("too deep");
+    if (!n || typeof n !== "object") return;
+    const o = n as { text?: unknown; content?: unknown };
+    if (typeof o.text === "string") { chars += o.text.length; if (chars > MAX_PAGE_CHARS) throw new Error("too big"); }
+    if (Array.isArray(o.content)) for (const c of o.content) walk(c, depth + 1);
+  };
+  walk(json, 0);
+  const doc = PMNode.fromJSON(schema, json);
+  doc.check(); // content rules and attribute validation
+  return doc;
+}
+
+/** Words and characters, for the status bar and the tab's hover card. */
+export function pageCounts(doc: PMNode): { words: number; chars: number } {
+  const text = doc.textBetween(0, doc.content.size, "\n", " ");
+  const words = text.match(/[\p{L}\p{N}][\p{L}\p{N}'’\-]*/gu)?.length ?? 0;
+  return { words, chars: text.replace(/\n/g, "").length };
+}
+
+export const alignOf = (attrs: Attrs): Align => align(attrs.align);

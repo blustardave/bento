@@ -1451,12 +1451,30 @@ function shiftSet(s: Set<number>, at: number, delta: number): Set<number> {
 
 
 /** A file: one or more sheets, plus the file's name and location. */
+/**
+ * A Bento Pages document's contents (pagemodel.ts). Kept as an interface so
+ * the sheet model doesn't depend on the text editor.
+ */
+export interface PageContent {
+  /** Bumped on every change; equal to savedVersion when nothing is unsaved. */
+  version: number;
+  savedVersion: number;
+  toJSON(): unknown;
+}
+
 export class Book {
   /** Stable id for this open file (names its crash-recovery copy). */
   id = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
   name: string;
   path: string | null;
   source: import("./native").FileRef | null = null;
+  /**
+   * Bento Sheets or Bento Pages. A page file still has one (empty, unused)
+   * sheet, so code that expects a sheet behind every tab keeps working.
+   */
+  kind: "sheet" | "page" = "sheet";
+  /** A page file's contents; null for sheets. */
+  page: PageContent | null = null;
   /** How big the file was when last read or saved (for the tab's hover card). */
   bytes: number | null = null;
   sheets: Doc[] = [];
@@ -1661,13 +1679,14 @@ export class Book {
 
   /** Changes whenever anything in the file changes (for AutoSave). */
   get token(): string {
-    return `${this.historyVersion}|` + this.sheets.map((s) => `${s.sheetName}:${s.version}`).join("|");
+    return `${this.historyVersion}|p${this.page?.version ?? 0}|` + this.sheets.map((s) => `${s.sheetName}:${s.version}`).join("|");
   }
 
   /** Unsaved changes: the history has moved since the last save, or something outside it changed. */
   get dirty(): boolean {
     const top = this.undoStack.length ? this.undoStack[this.undoStack.length - 1] : null;
-    return this.dirtyOverride || top !== this.savedAt || this.sheets.some((s) => s.dirtyOverride);
+    return this.dirtyOverride || top !== this.savedAt || this.sheets.some((s) => s.dirtyOverride)
+      || (!!this.page && this.page.version !== this.page.savedVersion);
   }
 
   /** Mark as changed without an undo step (e.g. a recovered copy, which isn't on disk yet). */
@@ -1680,6 +1699,7 @@ export class Book {
     this.savedAt = this.undoStack.length ? this.undoStack[this.undoStack.length - 1] : null;
     this.dirtyOverride = false;
     for (const s of this.sheets) s.markSaved();
+    if (this.page) this.page.savedVersion = this.page.version;
   }
 
   /**

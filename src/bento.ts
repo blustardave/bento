@@ -4,7 +4,9 @@
  * rows/columns, merges, filters.
  *
  * Version 1 held a single sheet at the top level; version 2 holds a list of
- * sheets. Both are read.
+ * sheets. Version 3 adds Bento Pages: `kind: "page"` and the page's contents
+ * (sheet files are still written as version 2, so older Bentos keep opening
+ * them; an older Bento asked to open a page says to update). All are read.
  */
 import { isCondOp, type FilterCond } from "./filtercond";
 import { Delimiter, LineEnding } from "./csv";
@@ -14,8 +16,12 @@ import { Style } from "./format";
 import { cleanImages, cleanObjects, cleanStyle, safeColor } from "./sanitize";
 import { validName } from "./fcore";
 import { MAX_COLS } from "./util";
+import { PageModel, pageFromJSON } from "./pagemodel";
 
-export const BENTO_VERSION = 2;
+/** The newest file version this Bento reads. */
+export const BENTO_VERSION = 3;
+/** What sheet files are written as. */
+const SHEET_VERSION = 2;
 
 /** One sheet's contents, as stored in the file. */
 export interface SheetData {
@@ -66,6 +72,9 @@ interface CsvSettings {
 interface BentoFileV2 {
   format: "bento";
   version: number;
+  /** Version 3: a page (absent: sheets). */
+  kind?: "page";
+  page?: { doc: unknown };
   sheets: SheetData[];
   active?: number;
   csv?: CsvSettings;
@@ -285,9 +294,12 @@ export function sheetFromData(doc: Doc, file: SheetData) {
 }
 
 export async function encodeBento(book: Book): Promise<Uint8Array> {
+  if (book.kind === "page" && book.page) {
+    return gzip(JSON.stringify({ format: "bento", version: 3, kind: "page", page: { doc: book.page.toJSON() } }));
+  }
   const file: BentoFileV2 = {
     format: "bento",
-    version: BENTO_VERSION,
+    version: SHEET_VERSION,
     sheets: book.sheets.map(sheetToData),
     active: book.current,
     names: book.names.size ? [...book.names.values()] : undefined,
@@ -308,7 +320,16 @@ export async function decodeBento(bytes: Uint8Array, book: Book, makeSheet: (nam
     throw new Error("This doesn't look like a Bento sheet — the file may be damaged.");
   }
   if (!raw || raw.format !== "bento") throw new Error("This doesn't look like a Bento sheet.");
-  if (raw.version > BENTO_VERSION) throw new Error("This sheet was made by a newer version of Bento. Update Bento to open it.");
+  if (raw.version > BENTO_VERSION) throw new Error("This file was made by a newer version of Bento. Update Bento to open it.");
+  if (raw.kind === "page") {
+    let doc;
+    try { doc = pageFromJSON(raw.page?.doc); } catch { throw new Error("This Bento page can't be read — the file may be damaged."); }
+    book.kind = "page";
+    book.page = new PageModel(doc);
+    book.sheets = [book.sheets[0]];
+    book.current = 0;
+    return;
+  }
   const sheets: SheetData[] = (raw.version >= 2 && Array.isArray(raw.sheets) ? raw.sheets : [raw])
     .filter((s) => s && typeof s === "object").slice(0, 500);
   if (!sheets.length) throw new Error("This Bento sheet has nothing in it — the file may be damaged.");

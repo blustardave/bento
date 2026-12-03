@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Bento is a desktop spreadsheet / CSV editor for Windows and macOS: **Tauri 2** (Rust shell) around a **plain TypeScript** front end (no framework, no UI library) with a **canvas-drawn grid**. The README is the user-facing feature list; this file is for working on the code.
+Bento is a desktop spreadsheet / CSV editor (Bento Sheets) and text editor (Bento Pages) for Windows and macOS: **Tauri 2** (Rust shell) around a **plain TypeScript** front end (no framework, no UI library) with a **canvas-drawn grid**. The README is the user-facing feature list; this file is for working on the code.
 
 ## Commands
 
@@ -45,7 +45,9 @@ src/library.ts           More functions + Formula.js/jStat adapters; exports fin
 src/fassist.ts           Formula autocomplete / argument hints / F4 absolute-ref cycling
 src/formulatools.ts      Evaluate Formula dialog, named ranges manager
 src/csv.ts, encoding.ts  CSV parse/serialize, delimiter/line-ending/header sniffing; encoding detect/encode
-src/bento.ts             .bento file format (gzip JSON, v1 single sheet / v2 multi-sheet)
+src/bento.ts             .bento file format (gzip JSON, v1 single sheet / v2 multi-sheet / v3 page)
+src/pagemodel.ts         Bento Pages: the page schema (ProseMirror), PageModel, reading pages from files
+src/pages.ts             Bento Pages: the editor (one EditorView, swapped between pages), its toolbar and shortcuts
 src/sanitize.ts          Validates everything read from a .bento before it can reach the page
 src/autosave.ts          AutoSave for .bento files + crash-recovery copies for everything else
 src/native.ts            All Tauri IPC calls, with browser fallbacks (`isTauri`)
@@ -72,6 +74,11 @@ tests/*.test.ts          Standalone test scripts (see Tests)
 - Things changed live during a drag (column widths, objects, moves) are applied directly and then recorded with a "before" snapshot (`commitWidths(before)`, `commitObjects(before)`, `moveBlock`). Follow that pattern.
 - Structural edits (insert/delete/move rows/cols, rename sheet/name) must also rewrite formulas on **this and other sheets**, defined names, merges, chart ranges and object anchors — see `shiftFormulas`, `forOtherFormulas`, `book.rewriteNames`, `shiftObjects`.
 - `doc.version` bumps on every change; `book.token` (a history counter + sheet names and versions) is what AutoSave watches. `book.dirty` (and `doc.dirty`, which asks the book) = top of the file's history ≠ the step it was saved at, or a `dirtyOverride` on the book or a sheet.
+
+### Bento Pages (`pagemodel.ts`, `pages.ts`)
+- A page file is a `Book` with `kind: "page"` and `book.page` (a `PageModel`: the ProseMirror state, plus `version`/`savedVersion` for unsaved changes and AutoSave's `token`). It still has one empty placeholder sheet, so code that expects a `Doc` behind every tab (App.docs, the grid) keeps working; `App.isPage(d)` tells them apart.
+- `App.syncMode()` (from `render()`) shows the page editor or the grid, toggles `#app.page-mode` (hides the grid and cell bar) and swaps the page's toolbar buttons into `#toolbar`. The window keydown handler only handles app-wide shortcuts while a page is open; the editor's keymap does the rest. Undo is ProseMirror's own history, per page.
+- File format: pages are written as version 3 (`kind: "page"`, `page.doc` = ProseMirror JSON); sheets are still written as version 2. Everything read goes through `pageFromJSON` (size/depth limits, the schema, attribute validation). The schema has no links, images or raw HTML; adding a node or mark that holds a URL or style needs a validator and a case in `tests/pages.test.ts`.
 
 ### Formula engine (`fcore.ts` → `formula.ts` → `functions.ts`/`library.ts`)
 - One `Engine` per sheet, talking to its Doc through the `Host` interface; other sheets are reached via `host.sheet(name)`.
@@ -123,7 +130,7 @@ Tests are plain scripts, not Jest/Vitest: `scripts/test.mjs` bundles each `tests
 
 Files that need a DOM `import "./dom"` first (jsdom). A test with a `// @fake-native` line gets `tests/fakes/native.ts` (files in a Map) in place of `src/native.ts`. Tests mostly drive the model directly (`new Doc(...)`, `new Book(...)`, `doc.load(rows)`, `doc.display(r, c)`); `grid.test.ts` builds the real `Grid` against a stub canvas.
 
-Groups: `core` (CSV, encoding, engine basics, fill, 1M-row parse/sort/serialize), `roundtrip` (open a CSV and save it back, byte for byte; mirrors `App.load`/`saveCsvInPlace`, so keep it in step), `bento` (every `.bento` field, v1 files, refusals), `autosave` (AutoSaver and recovery copies), `grid` (copy/cut/paste/fill/move/clear), `undo` (hand-written undo cases), `undofuzz` (random edits from fixed seeds, all undone and redone; `FUZZ_SEED=12 npm test -- undofuzz` prints one seed's edits and what differs), `formula`, `engine` (deep chains, edit cost), `correctness` (Excel-parity fixes), `data` (data-loss regressions), `ux` (sorting), `input` (keyboard/wheel/clipboard helpers), `security` (crafted .bento files). Put a regression test in the matching file when fixing a bug.
+Groups: `core` (CSV, encoding, engine basics, fill, 1M-row parse/sort/serialize), `roundtrip` (open a CSV and save it back, byte for byte; mirrors `App.load`/`saveCsvInPlace`, so keep it in step), `bento` (every `.bento` field, v1 files, refusals), `autosave` (AutoSaver and recovery copies), `grid` (copy/cut/paste/fill/move/clear), `undo` (hand-written undo cases), `undofuzz` (random edits from fixed seeds, all undone and redone; `FUZZ_SEED=12 npm test -- undofuzz` prints one seed's edits and what differs), `formula`, `engine` (deep chains, edit cost), `correctness` (Excel-parity fixes), `data` (data-loss regressions), `ux` (sorting), `pages` (the page format, unsaved changes, crafted page files), `input` (keyboard/wheel/clipboard helpers), `security` (crafted .bento files). Put a regression test in the matching file when fixing a bug.
 
 ## Conventions
 

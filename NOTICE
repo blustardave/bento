@@ -7,3 +7,9 @@ Material Symbols (toolbar icons, src/icons.ts)
   The icon paths were taken from the @material-symbols/svg-500 package (Rounded style);
   the colour bar in format_color_text and format_color_fill was replaced with a
   separately painted swatch.
+
+ProseMirror (the Bento Pages editor: prosemirror-model, -state, -view, -history,
+  -keymap, -commands, -schema-list, -inputrules, -dropcursor)
+  Copyright Marijn Haverbeke and others
+  https://prosemirror.net
+  Licensed under the MIT License.
