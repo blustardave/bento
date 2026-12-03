@@ -1457,6 +1457,8 @@ export class Book {
   name: string;
   path: string | null;
   source: import("./native").FileRef | null = null;
+  /** How big the file was when last read or saved (for the tab's hover card). */
+  bytes: number | null = null;
   sheets: Doc[] = [];
   current = 0;
   /** Defined names, by upper-case name: e.g. SALES → Sheet1!$B$2:$B$40. */

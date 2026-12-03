@@ -145,56 +145,108 @@ input, textarea { font: inherit; color: inherit; }
 }
 .logo-btn:hover, .logo-btn.open { background: var(--chrome-hover); }
 
-/* Tabs sit on the bar's bottom edge; the active one joins the page below it. */
-#tabs { display: flex; align-items: flex-end; align-self: stretch; gap: 2px; min-width: 0; overflow: hidden; }
+/* Tabs, as in Chrome: the active one rises from the bar's bottom edge into
+   the page, its bottom corners curving out into the bar (the two "feet");
+   the others are plain text with a thin line between them, and a rounded
+   pill behind the one under the pointer. Tabs share a fixed width, so
+   picking one (its name turns bold) moves nothing. */
+#tabs {
+  display: flex; align-items: flex-end; align-self: stretch;
+  gap: 8px; padding: 0 8px; min-width: 0; overflow: hidden;
+  --tab-hover: color-mix(in srgb, var(--bg) 55%, var(--chrome));
+}
 
 .tab {
   height: 28px;
   line-height: 1;
-  max-width: 220px;
+  /* A set width (not just a flex basis), or the strip sizes to the names. */
+  width: 200px; flex: 0 1 auto;
+  min-width: 64px;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 0 6px 0 12px;
-  border-radius: 6px;
+  gap: 4px;
+  padding: 0 5px 0 12px;
+  border-radius: 8px;
   color: var(--text-2);
   white-space: nowrap;
   transition: background var(--ease), color var(--ease);
-  flex: 0 1 auto;
-  min-width: 70px;
   margin-bottom: 6px;
   position: relative;
 }
-.tab:hover { background: var(--chrome-hover); color: var(--text); }
+.tab:not(.active):hover { background: var(--tab-hover); color: var(--text); }
 .tab.active {
   background: var(--bg); color: var(--text);
   /* Down to the bar's edge, square at the bottom so it runs into the page. */
   height: 34px; margin-bottom: 0; padding-bottom: 6px;
   border-radius: 8px 8px 0 0;
+  z-index: 1;
 }
-/* Only the active tab (or the one under the pointer) shows its close button;
-   an unsaved tab keeps its dot. Other tabs leave no gap for it: it floats
-   over the end of the name on hover, the name fading out beneath it. */
-.tab:not(.active):not(.dirty) { padding-right: 12px; }
-.tab:not(.active):not(.dirty) .x { position: absolute; right: 5px; top: 5px; opacity: 0; }
-.tab:not(.active):not(.dirty):hover .x { opacity: 1; }
-.tab:not(.active):not(.dirty):hover .name {
-  -webkit-mask-image: linear-gradient(to left, transparent 14px, #000 28px);
-  mask-image: linear-gradient(to left, transparent 14px, #000 28px);
+.tab .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; line-height: 16px; height: 16px; }
+.tab.active .name { font-weight: 600; }
+
+/* The thin line between tabs: gone next to the active tab or the hovered
+   one, as the tab itself marks the edge there. */
+.tab::before, .tab:last-child::after {
+  content: ""; position: absolute; top: 50%; width: 1px; height: 16px; margin-top: -8px;
+  background: var(--line-strong);
+  transition: opacity var(--ease);
 }
-.tab .name { overflow: hidden; text-overflow: ellipsis; line-height: 16px; height: 16px; }
+.tab::before { left: -4.5px; }
+.tab:last-child::after { right: -4.5px; }
+.tab:first-child::before, .tab:hover::before, .tab:hover + .tab::before,
+.tab.active + .tab::before, .tab:last-child:hover::after { opacity: 0; }
+/* The active tab's feet: a quarter circle cut out of a small square at each
+   bottom corner, so the tab flares into the bar. */
+.tab.active::before, .tab.active::after {
+  content: ""; position: absolute; top: auto; bottom: 0; margin: 0;
+  width: 8px; height: 8px; opacity: 1;
+  transition: none;
+}
+.tab.active::before { left: -8px; background: radial-gradient(circle at 0 0, transparent 7.5px, var(--bg) 8px); }
+.tab.active::after { right: -8px; background: radial-gradient(circle at 100% 0, transparent 7.5px, var(--bg) 8px); }
+
+/* The close button: shown on the active and the hovered tab; an unsaved tab
+   keeps its dot there instead, until the pointer comes over it. */
 .tab .x {
-  width: 18px; height: 18px; flex: none;
+  width: 20px; height: 20px; flex: none;
   display: grid; place-items: center;
-  border-radius: 4px;
-  color: var(--muted);
+  border-radius: 50%;
+  color: var(--text-2);
+  opacity: 0;
+  transition: opacity var(--ease), background var(--ease);
 }
-.tab .x:hover { background: var(--surface-2); color: var(--text); }
-.tab .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; }
+.tab.active .x, .tab:hover .x, .tab.dirty .x { opacity: 1; }
+.tab .x:hover { background: color-mix(in srgb, var(--text) 12%, transparent); color: var(--text); }
+.tab .x svg { fill: currentColor; }
+.tab .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; }
 .tab.dirty .x .close-glyph { display: none; }
 .tab.dirty:hover .x .close-glyph, .tab.dirty .x:hover .close-glyph { display: block; }
 .tab.dirty:hover .x .dot { display: none; }
 .tab:not(.dirty) .x .dot { display: none; }
+#titlebar #new-tab svg { fill: currentColor; stroke: none; }
+
+/* Hover card: what a tab is, where it lives and how big it is (as Chrome's). */
+.tab-card {
+  position: fixed; z-index: 70;
+  width: 280px;
+  background: var(--raised);
+  border-radius: 10px;
+  box-shadow: var(--shadow), 0 0 0 1px var(--line);
+  overflow: hidden;
+  pointer-events: none;
+  animation: pop var(--ease);
+}
+.tab-card .top { padding: 11px 14px 10px; }
+.tab-card .t { font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tab-card .s { margin-top: 3px; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tab-card .row {
+  display: flex; align-items: center; gap: 9px;
+  padding: 9px 14px;
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+  font-size: 12px; color: var(--text-2);
+}
+.tab-card .row + .row { padding-top: 0; }
+.tab-card .row svg { flex: none; fill: currentColor; color: var(--muted); }
 
 .icon-btn {
   width: 28px; height: 28px;
@@ -920,25 +972,57 @@ input[type="checkbox"] { accent-color: var(--accent); margin: 0; }
 }
 .sheet-btn:hover { background: var(--surface-2); color: var(--text); }
 .sheet-btn svg, .sheet-tab svg, #toolbar-toggle svg { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; display: block; }
-.sheet-tabs { display: flex; align-items: stretch; align-self: stretch; gap: 0; margin-left: 6px; min-width: 0; overflow: hidden; }
-/* Tabs run the full height of the bar with square sides; the active one
-   takes the sheet's colour, so it reads as part of the sheet above. */
+/* The bottom tabs mirror the top ones, upside down: the open sheet's tab
+   hangs from the sheet into the bar, its top corners curving out to meet
+   it; the others sit on the bar with a line between them and a pill behind
+   the hovered one. Always bold, so picking one changes nothing but colour. */
+.sheet-tabs {
+  display: flex; align-items: flex-start; align-self: stretch;
+  gap: 8px; margin-left: 2px; padding: 0 8px; min-width: 0; overflow: hidden;
+  --tab-hover: color-mix(in srgb, var(--bg) 55%, var(--chrome));
+}
 .sheet-tab {
-  flex: none;
+  flex: none; position: relative;
   display: inline-flex; align-items: center; gap: 3px;
-  padding: 0 14px;
-  margin-top: -1px; /* cover the bar's top border */
-  border-radius: 0;
-  font-size: 14px; line-height: 1;
+  height: 22px; margin-top: 6px;
+  padding: 0 6px 0 14px;
+  border-radius: 8px;
+  font: 600 13px var(--font-ui); line-height: 1;
   color: var(--text-2);
   max-width: 200px;
   transition: background var(--ease), color var(--ease);
 }
 .sheet-tab .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 16px; height: 16px; }
-.sheet-tab:hover { background: var(--surface-2); color: var(--text); }
-.sheet-tab.active { background: var(--bg); color: var(--accent-text); font-weight: 600; padding-right: 8px; }
+.sheet-tab:not(.active):not(.coloured):hover { background: var(--tab-hover); color: var(--text); }
+.sheet-tab.coloured { background: var(--tab-bg); color: var(--text); }
+.sheet-tab.active {
+  background: var(--tab-bg, var(--bg)); color: var(--accent-text);
+  /* Up over the bar's top border, square at the top so it runs into the sheet. */
+  height: 29px; margin-top: -1px; padding-top: 7px;
+  border-radius: 0 0 8px 8px;
+  z-index: 1;
+}
+.sheet-tab.coloured.active { color: var(--text); }
+.sheet-tab::before, .sheet-tab:last-child::after {
+  content: ""; position: absolute; top: 50%; width: 1px; height: 14px; margin-top: -7px;
+  background: var(--line-strong);
+  transition: opacity var(--ease);
+}
+.sheet-tab::before { left: -4.5px; }
+.sheet-tab:last-child::after { right: -4.5px; }
+.sheet-tab:first-child::before, .sheet-tab:hover::before, .sheet-tab:hover + .sheet-tab::before,
+.sheet-tab.active + .sheet-tab::before, .sheet-tab:last-child:hover::after,
+.sheet-tab.coloured::before, .sheet-tab.coloured + .sheet-tab::before, .sheet-tab.coloured:last-child::after { opacity: 0; }
+.sheet-tab.active::before, .sheet-tab.active::after {
+  content: ""; position: absolute; top: 0; margin: 0;
+  width: 8px; height: 8px; opacity: 1;
+  transition: none;
+}
+.sheet-tab.active::before { left: -8px; background: radial-gradient(circle at 0 100%, transparent 7.5px, var(--tab-bg, var(--bg)) 8px); }
+.sheet-tab.active::after { right: -8px; background: radial-gradient(circle at 100% 100%, transparent 7.5px, var(--tab-bg, var(--bg)) 8px); }
 .sheet-tab .caret { display: grid; place-items: center; width: 16px; height: 16px; border-radius: 4px; opacity: 0.7; }
-.sheet-tab .caret:hover { opacity: 1; background: var(--surface-2); }
+.sheet-tab .caret:hover { opacity: 1; background: color-mix(in srgb, var(--text) 12%, transparent); }
+.sheet-btn svg.msym { fill: currentColor; stroke: none; }
 .sheet-rename {
   height: 26px; width: 40px; max-width: 320px; align-self: center; margin-left: 2px;
   border: 0; outline: 0;
@@ -987,17 +1071,15 @@ body.grabbing, body.grabbing * { cursor: grabbing !important; }
   position: relative; z-index: 2;
   transition: box-shadow 120ms ease, background var(--ease);
   background: var(--raised);
-  border-radius: 6px 6px 0 0;
+  border-radius: 8px;
   box-shadow: 0 3px 12px rgba(0,0,0,.16), 0 0 0 1px var(--line-strong);
 }
 .sheet-tabs.reordering .sheet-tab.lifted:not(.active) { color: var(--text); }
 .sheet-tabs.reordering.settling .sheet-tab.lifted { transition: transform 150ms cubic-bezier(.2,.7,.3,1), box-shadow 150ms ease; box-shadow: none; }
 .sheet-tab .lock { display: grid; place-items: center; opacity: 0.6; margin-right: 1px; }
 .sheet-tab .lock svg { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; display: block; }
-.sheet-tab.coloured { color: var(--text); }
 .sheet-tab.coloured:hover { filter: brightness(0.97); }
 [data-theme="dark"] .sheet-tab.coloured:hover, [data-theme="dusk"] .sheet-tab.coloured:hover { filter: brightness(1.1); }
-.sheet-tab.coloured.active { color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
 
 /* ---------------------- round hover for small "add" buttons ---------------------- */
 
@@ -1323,12 +1405,7 @@ input.switch:focus-visible { outline: 2px solid var(--accent-soft); outline-offs
 .accent-wrap { position: relative; }
 
 /* Every tab has its arrow, so tabs don't change width when picked; it only works on the open one. */
-.sheet-tab { padding-right: 8px; }
 .sheet-tab:not(.active) .caret { opacity: 0.3; pointer-events: none; }
-/* Reserve the bold width so a tab doesn't grow when it becomes the open one. */
-.sheet-tab .label { display: inline-flex; flex-direction: column; }
-.sheet-tab .label::after { content: attr(data-text); font-weight: 600; height: 0; visibility: hidden; overflow: hidden; }
-.sheet-tab.renaming .label::after { content: none; }
 
 /* ------------------------------ formula mode ------------------------------ */
 

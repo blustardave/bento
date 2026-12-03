@@ -26,6 +26,7 @@ import { ObjectLayer, SHAPES } from "./objects";
 import { CHART_TYPES, chartData, dataRegion, parseRange, rangeText } from "./chart";
 import type { ChartObject, ChartType, ShapeObject, ShapeType, SheetObject } from "./doc";
 import { appVersion, initUpdater } from "./updater";
+import { ICONS } from "./icons";
 import { MAX_COLS, basename, cellName, clamp, colIndex, colName, el, formatInt, formatStat, maxOf, nextFrame, parseNum } from "./util";
 import { cmdKey, isAltGr, isMac, keys, localiseTitles, osName } from "./platform";
 import { WheelZoom } from "./wheelzoom";
@@ -251,6 +252,7 @@ export class App {
     doc.loading = 0;
     this.renderLoading();
     const bytes = await readFile(ref);
+    doc.book.bytes = bytes.length;
     if (isBentoPath(ref.name) || looksLikeBento(bytes)) {
       const book = doc.book;
       await decodeBento(bytes, book, (name) => this.makeSheet(book, name));
@@ -361,7 +363,7 @@ export class App {
     if (this.grid.editing && this.active?.book === book) return false; // wait until the edit is committed
     try {
       const path = book.path;
-      await book.saveWith(async () => writeFile(path, await encodeBento(book)));
+      await book.saveWith(async () => writeSized(book, path, await encodeBento(book)));
       void this.finderPreview(book, path);
       this.autoSaveWarned.delete(book.id);
       this.render();
@@ -447,7 +449,7 @@ export class App {
     let clean: boolean;
     try {
       const to = path;
-      clean = await doc.book.saveWith(async () => writeFile(to, await encodeBento(doc.book)));
+      clean = await doc.book.saveWith(async () => writeSized(doc.book, to, await encodeBento(doc.book)));
     } catch (e) {
       // A file from an earlier session that Bento may no longer write to: ask where instead.
       if (isNotAllowed(e) && !saveAs) return this.save(doc, true);
@@ -516,7 +518,7 @@ export class App {
     }
     let clean: boolean;
     try {
-      clean = await doc.book.saveWith(() => writeFile(doc.path!, encodeText(text, doc.encoding, doc.bom)));
+      clean = await doc.book.saveWith(() => writeSized(doc.book, doc.path!, encodeText(text, doc.encoding, doc.bom)));
     } catch (e) {
       if (isNotAllowed(e)) return "bento";
       toast(String(e instanceof Error ? e.message : e), true);
@@ -781,7 +783,7 @@ export class App {
     const d = this.active!;
     const book = d.book;
     const add = el("button", { class: "sheet-btn", title: "Add sheet" });
-    add.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14"><path d="M8 3.5v9M3.5 8h9"/></svg>';
+    add.append(msym(ICONS.plus, 18, "msym"));
     add.addEventListener("click", () => this.addSheet());
     const all = el("button", { class: "sheet-btn", title: "All sheets" });
     all.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14"><path d="M3 4.5h10M3 8h10M3 11.5h10"/></svg>';
@@ -798,9 +800,9 @@ export class App {
       const lock = s.protected ? el("span", { class: "lock", title: "Protected" }) : null;
       if (lock) lock.innerHTML = '<svg viewBox="0 0 16 16" width="11" height="11"><rect x="4" y="7" width="8" height="6" rx="1.25"/><path d="M5.75 7V5.5a2.25 2.25 0 0 1 4.5 0V7"/></svg>';
       const tab = el("button", { class: "sheet-tab" + (s === d ? " active" : "") + (s.tabColor ? " coloured" : ""), "data-sheet": String(i), title: s.sheetName },
-        lock, el("span", { class: "label", text: s.sheetName, "data-text": s.sheetName }), caret);
+        lock, el("span", { class: "label", text: s.sheetName }), caret);
       const bg = resolveColor(s.tabColor, theme);
-      if (bg) tab.style.background = bg;
+      if (bg) tab.style.setProperty("--tab-bg", bg);
       // Click to switch; hold or drag to lift the tab and slide it into place,
       // with its neighbours stepping aside as it passes them.
       tab.addEventListener("pointerdown", (e) => {
@@ -924,23 +926,81 @@ export class App {
 
   private renderTabs() {
     const box = $("tabs");
+    this.hideTabCard(true);
     box.textContent = "";
     for (const d of this.docs) {
       const closeBtn = el("span", { class: "x", title: keys("Close (Ctrl+W)") },
         el("span", { class: "dot" }),
-        svg('<path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>', 12, "close-glyph"),
+        msym(ICONS.close, 16, "close-glyph"),
       );
-      const tab = el("div", { class: "tab" + (d === this.active ? " active" : "") + (d.book.dirty ? " dirty" : ""), title: d.path ?? d.name },
+      const tab = el("div", { class: "tab" + (d === this.active ? " active" : "") + (d.book.dirty ? " dirty" : "") },
         el("span", { class: "name", text: d.name }),
         closeBtn,
       );
       tab.addEventListener("pointerdown", (e) => {
+        this.hideTabCard(true);
         if (e.button === 1) { e.preventDefault(); this.closeDoc(d); }
         else if (e.button === 0 && !closeBtn.contains(e.target as Node)) this.activate(d);
       });
+      tab.addEventListener("pointerenter", () => this.hoverTab(d, tab));
+      tab.addEventListener("pointerleave", () => this.hideTabCard());
       closeBtn.addEventListener("click", (e) => { e.stopPropagation(); this.closeDoc(d); });
       box.append(tab);
     }
+  }
+
+  /* ------------------------------ tab hover card ------------------------------ */
+  // As in Chrome: rest on a tab for a moment and a card says what the file is,
+  // where it lives and how big it is. Once one is showing, moving along the
+  // tabs swaps it straight away.
+
+  private tabCard: HTMLElement | null = null;
+  private tabCardTimer = 0;
+  /** When the last card went away: moving straight on to another tab shows its card at once. */
+  private tabCardGone = 0;
+
+  private hoverTab(d: Doc, tab: HTMLElement) {
+    window.clearTimeout(this.tabCardTimer);
+    const quick = this.tabCard || performance.now() - this.tabCardGone < 400;
+    this.tabCardTimer = window.setTimeout(() => this.showTabCard(d, tab), quick ? 0 : 1800);
+  }
+
+  private hideTabCard(now = false) {
+    window.clearTimeout(this.tabCardTimer);
+    if (!this.tabCard) return;
+    this.tabCard.remove();
+    this.tabCard = null;
+    this.tabCardGone = now ? 0 : performance.now();
+  }
+
+  private showTabCard(d: Doc, tab: HTMLElement) {
+    if (!tab.isConnected || document.querySelector(".menu, .modal")) return;
+    this.tabCard?.remove();
+    const book = d.book;
+    const path = book.path;
+    const ext = (path ?? d.name).split(".").pop()!.toLowerCase();
+    const kind = !path ? "New sheet" : ext === "bento" ? "Bento sheet" : ext === "csv" ? "CSV file" : ext === "tsv" || ext === "tab" ? "TSV file" : "Text file";
+    const dir = path ? path.replace(/[\\/][^\\/]*$/, "").replace(/^(\/Users\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)(?=[\\/]|$)/, "~") : "";
+    const where = path ? `${kind} · ${dir || "/"}` : "Not saved yet";
+    const header = d.freezeHeader && d.rows.length ? 1 : 0;
+    const rows = Math.max(0, d.rows.length - header);
+    const stats = [
+      book.sheets.length > 1 ? `${book.sheets.length} sheets` : "",
+      `${formatInt(rows)} ${rows === 1 ? "row" : "rows"}`,
+      `${formatInt(d.cols)} ${d.cols === 1 ? "column" : "columns"}`,
+    ].filter(Boolean).join(" · ");
+    const size = book.bytes !== null && path ? fileSize(book.bytes) + (book.dirty ? " on disk · unsaved changes" : " on disk") : book.dirty ? "Unsaved changes" : "";
+    const card = el("div", { class: "tab-card", role: "tooltip" },
+      el("div", { class: "top" }, el("div", { class: "t", text: d.name }), el("div", { class: "s", text: where, title: path ?? "" })),
+      el("div", { class: "row" }, msym(TABLE_ICON, 16), el("span", { text: stats })),
+      size ? el("div", { class: "row" }, msym(DISK_ICON, 16), el("span", { text: size })) : null,
+    );
+    document.body.append(card);
+    const r = tab.getBoundingClientRect();
+    const bar = $("titlebar").getBoundingClientRect();
+    card.style.left = `${Math.max(8, Math.min(r.left, innerWidth - card.offsetWidth - 8))}px`;
+    card.style.top = `${bar.bottom + 4}px`;
+    this.tabCard = card;
   }
 
   private renderEmpty() {
@@ -2635,7 +2695,7 @@ export class App {
         if (this.active && (!a || a === document.body || a.tagName === "BUTTON") && !document.querySelector(".scrim,.menu,.filter")) this.grid.focus();
       });
     });
-    window.addEventListener("blur", () => closeMenus());
+    window.addEventListener("blur", () => { closeMenus(); this.hideTabCard(true); });
     // Ctrl + wheel (or a trackpad pinch) zooms the grid.
     $("grid-wrap").addEventListener("wheel", (e) => this.onZoomWheel(e), { passive: false });
     // A Mac drops trackpad movement during a bounce and on diagonal swipes: catch up (see scrollassist.ts).
@@ -2656,6 +2716,29 @@ function newSheetArt(): SVGElement {
   const wrap = document.createElement("span");
   wrap.innerHTML = `<svg class="art" viewBox="0 0 324 300" preserveAspectRatio="xMinYMin slice" aria-hidden="true"><g class="lines">${lines}</g><rect class="sel" x="81" y="64" width="81" height="32" rx="1"/><circle class="handle" cx="162" cy="96" r="2.6"/></svg>`;
   return wrap.firstElementChild as SVGElement;
+}
+
+/** A Material Symbol (from icons.ts, on its 960-unit grid). */
+function msym(paths: string, size: number, cls = ""): SVGElement {
+  const wrap = document.createElement("span");
+  wrap.innerHTML = `<svg viewBox="0 -960 960 960" width="${size}" height="${size}" class="${cls}" aria-hidden="true">${paths}</svg>`;
+  return wrap.firstElementChild as SVGElement;
+}
+/* table_chart and hard_drive_2 (Material Symbols Rounded), for the tab hover card. */
+const TABLE_ICON = '<path d="M757.13-111.87H202.87q-37.78 0-64.39-26.61t-26.61-64.39v-554.26q0-37.78 26.61-64.39t64.39-26.61h554.26q37.78 0 64.39 26.61t26.61 64.39v554.26q0 37.78-26.61 64.39t-64.39 26.61ZM202.87-639.28h554.26v-117.85H202.87v117.85Zm98.33 80h-98.33v356.41h98.33v-356.41Zm357.6 0v356.41h98.33v-356.41H658.8Zm-80 0H381.2v356.41h197.6v-356.41Z"/>';
+const DISK_ICON = '<path d="M551.39-202.87q17.81 0 29.86-12.22 12.05-12.21 12.05-29.81 0-17.6-12.05-29.7-12.05-12.1-29.86-12.1t-29.86 12.05q-12.05 12.05-12.05 29.87 0 17.48 12.05 29.69 12.05 12.22 29.86 12.22Zm123.95 0q17.59 0 29.69-12.22 12.1-12.21 12.1-29.81 0-17.6-12.05-29.7-12.05-12.1-29.86-12.1-17.48 0-29.7 12.05-12.22 12.05-12.22 29.87 0 17.48 12.22 29.69 12.22 12.22 29.82 12.22ZM111.87-448.13v-349q0-37.78 26.61-64.39t64.39-26.61h554.26q37.78 0 64.39 26.61t26.61 64.39v349h-91v-349H202.87v349h-91Zm91 91v194.26h554.26v-194.26H202.87Zm0 285.26q-37.78 0-64.39-26.61t-26.61-64.39v-285.26h736.26v285.26q0 37.78-26.61 64.39t-64.39 26.61H202.87Zm0-376.26h554.26-554.26Zm0 91h554.26-554.26Z"/>';
+
+async function writeSized(book: Book, path: string, bytes: Uint8Array) {
+  await writeFile(path, bytes);
+  book.bytes = bytes.length;
+}
+
+function fileSize(n: number): string {
+  if (n < 1024) return `${n} bytes`;
+  const units = ["KB", "MB", "GB"];
+  let v = n / 1024, i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return `${v < 10 ? v.toFixed(1) : Math.round(v)} ${units[i]}`;
 }
 
 function svg(inner: string, size: number, cls = ""): SVGElement {
