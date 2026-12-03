@@ -13,7 +13,14 @@
  */
 
 /** Movement asked for (px) without the sheet moving, before catching up. */
-const ASKED_PX = 6;
+const ASKED_PX = 14;
+/**
+ * A direction only counts when it's at least this share of the swipe. A
+ * straight up-and-down swipe drifts sideways by a pixel or two, which the Mac
+ * rightly ignores: catching up on that drift jolted the sheet sideways
+ * mid-scroll (felt as stutter).
+ */
+const SHARE = 0.4;
 /** …for at least this long (shorter than a stall anyone notices). */
 const STALL_MS = 45;
 /** A pause between wheel events this long starts a new swipe. */
@@ -67,8 +74,9 @@ export class ScrollAssist {
     let dx = e.deltaX * k, dy = e.deltaY * k;
     if (e.shiftKey && !dx) { dx = dy; dy = 0; } // Shift + mouse wheel goes sideways
     for (const a of ["x", "y"] as const) {
-      const d = a === "x" ? dx : dy;
-      if (Math.abs(d) < 0.5) continue;
+      const d = a === "x" ? dx : dy, other = a === "x" ? dy : dx;
+      // Drift, not a direction being asked for: it also breaks a run of asking.
+      if (Math.abs(d) < 0.5 || Math.abs(d) < SHARE * Math.abs(other)) { this.pending[a] = 0; continue; }
       const p = this.pos(a), m = this.max(a);
       // Only within the sheet: past an edge is the bounce's business.
       if ((d < 0 && p <= 0) || (d > 0 && p >= m - 0.5)) continue;

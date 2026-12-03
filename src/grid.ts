@@ -11,6 +11,8 @@ const BASE_ROW_H = 22;
 const BASE_HEAD_H = 24;
 const MAX_PX = 15_000_000; // browsers cap element height; beyond this we scale the scrollbar
 const BASE_PAD = 5;
+/** How wide the in-cell editor grows before long text scrolls inside it. */
+const MAX_EDITOR_W = 480;
 const FONT_STACK = '"Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif';
 const BASE_FONT = `13px ${FONT_STACK}`;
 export const ZOOMS = [0.75, 0.9, 1, 1.1, 1.25, 1.5, 2];
@@ -2502,14 +2504,32 @@ export class Grid {
       const lines = this.editor.value.split("\n");
       let tw = 0;
       for (const l of lines) tw = Math.max(tw, this.ctx.measureText(l).width);
-      width = clamp(Math.ceil(tw + this.pad * 2 + 2 * L + 4), cellW, Math.max(cellW, this.w - x - 16));
+      // It grows with the text up to a set width (never past the sheet's edge),
+      // then the text scrolls inside it, keeping the caret in view.
+      const most = Math.max(cellW, Math.min(this.w - x - 16, Math.round(MAX_EDITOR_W * this.zoom)));
+      width = clamp(Math.ceil(tw + this.pad * 2 + 2 * L + 4), cellW, most);
       nlines = lines.length;
     }
     const height = ch + L + Math.max(0, nlines - 1) * lh;
     Object.assign(this.editor.style, {
       left: x - L + "px", top: y - L + "px", width: width + "px", height: height + "px",
     });
+    this.keepCaretInView();
     this.paintFormula();
+  }
+
+  /** Scroll the in-cell editor sideways so the caret stays in view. */
+  private keepCaretInView() {
+    const ed = this.editor;
+    if (!this.editing || this.editorWraps || ed.scrollWidth <= ed.clientWidth + 1) { if (ed.scrollLeft) ed.scrollLeft = 0; return; }
+    const at = ed.selectionEnd ?? ed.value.length;
+    const lineStart = ed.value.lastIndexOf("\n", at - 1) + 1;
+    this.ctx.font = ed.style.font || this.font;
+    const pad = parseFloat(ed.style.paddingLeft) || this.pad;
+    const x = pad + this.ctx.measureText(ed.value.slice(lineStart, at)).width;
+    const margin = 12;
+    if (x - ed.scrollLeft > ed.clientWidth - margin) ed.scrollLeft = Math.ceil(x - ed.clientWidth + margin);
+    else if (x - ed.scrollLeft < pad) ed.scrollLeft = Math.max(0, Math.floor(x - pad - margin));
   }
 
   /** The cell bar edits the same value; keep the in-cell editor in sync. */
@@ -3220,6 +3240,22 @@ export class Grid {
     }, true);
 
     this.editor.addEventListener("keydown", (e) => this.onEditorKey(e));
+    // A long entry scrolls sideways under a swipe or the mouse wheel (the box
+    // stops growing at MAX_EDITOR_W); multi-line text still scrolls up and down.
+    this.editor.addEventListener("wheel", (e) => {
+      const ed = this.editor;
+      if (e.ctrlKey || ed.scrollWidth <= ed.clientWidth) return;
+      const sideways = Math.abs(e.deltaX) >= Math.abs(e.deltaY) ? e.deltaX : ed.scrollHeight > ed.clientHeight ? 0 : e.deltaY;
+      if (!sideways) return;
+      e.preventDefault();
+      e.stopPropagation();
+      ed.scrollLeft += sideways * (e.deltaMode === 1 ? 16 : 1);
+    }, { passive: false });
+    // Long text: keep the caret in view as you type or move it (the box
+    // stops growing at MAX_EDITOR_W, and doesn't scroll to the caret itself).
+    for (const ev of ["input", "keyup", "click", "select"]) this.editor.addEventListener(ev, () => this.keepCaretInView());
+    // The coloured copy of a formula under the editor's text scrolls with it.
+    this.editor.addEventListener("scroll", () => { if (this.editing && this.editor.value.startsWith("=")) this.paintFormula(); }, { passive: true });
     this.editor.addEventListener("input", (e) => {
       if (!this.pointing) this.pointRef = null;
       this.autocomplete(e as InputEvent);
@@ -3319,18 +3355,27 @@ export class Grid {
   }
 
   private startAutoScroll() {
+    // Where the press started. A press in a frozen row or column isn't asking
+    // to see what's scrolled away behind it: it used to scroll the sheet a
+    // little on every click (frozen rows sit "above" the scrolling part).
+    const start = { ...this.pointer };
+    const fromFrozenRows = start.y < this.bodyTop, fromFrozenCols = start.x < this.bodyLeft;
+    let moved = false;
     const tick = () => {
       if (!this.drag || this.drag.kind === "resize" || this.drag.kind === "freezeRows" || this.drag.kind === "freezeCols") return;
       const { x, y } = this.pointer;
       const d = this.doc!;
+      // A click (no drag yet) never scrolls.
+      moved ||= Math.abs(x - start.x) > 3 || Math.abs(y - start.y) > 3;
+      if (!moved) { this.autoScroll = requestAnimationFrame(tick); return; }
       let dx = 0, dy = 0;
       // Speed grows with distance past the edge, in every direction.
       const speed = (past: number) => Math.min(80, past * 1.2);
       const bottom = this.scroller.clientHeight - 8, right = this.scroller.clientWidth - 8;
       if (y > bottom) dy = speed(y - bottom);
-      else if (y < this.bodyTop + 4 && this.drag.kind !== "cols" && d.scrollY > 0) dy = -speed(this.bodyTop + 4 - y);
+      else if (y < this.bodyTop + 4 && !fromFrozenRows && this.drag.kind !== "cols" && d.scrollY > 0) dy = -speed(this.bodyTop + 4 - y);
       if (x > right) dx = speed(x - right);
-      else if (x < this.bodyLeft + 4 && this.drag.kind !== "rows" && d.scrollX > 0) dx = -speed(this.bodyLeft + 4 - x);
+      else if (x < this.bodyLeft + 4 && !fromFrozenCols && this.drag.kind !== "rows" && d.scrollX > 0) dx = -speed(this.bodyLeft + 4 - x);
       if (dx || dy) {
         this.setScroll(d.scrollX + dx, d.scrollY + dy);
         if (this.drag.kind === "fill") this.updateFillTarget(this.drag.src, x, y);
