@@ -6,6 +6,7 @@
  * Version 1 held a single sheet at the top level; version 2 holds a list of
  * sheets. Both are read.
  */
+import { isCondOp, type FilterCond } from "./filtercond";
 import { Delimiter, LineEnding } from "./csv";
 import { Book, Doc, SheetObject } from "./doc";
 import { Encoding } from "./encoding";
@@ -36,6 +37,8 @@ export interface SheetData {
   /** Merged ranges [r0, c0, r1, c1]. */
   merges?: [number, number, number, number][];
   filters: Record<string, string[]>;
+  /** Filter conditions by column: { op, a?, b? } (see filtercond.ts). */
+  filterConds?: Record<string, FilterCond>;
   csv?: CsvSettings;
   /** Charts, images, shapes and text boxes. */
   objects?: SheetObject[];
@@ -162,6 +165,7 @@ export function sheetToData(doc: Doc): SheetData {
     gridCols: doc.gridCols,
     merges: doc.merges.filter((m) => m.r0 < n).map((m) => [m.r0, m.c0, Math.min(m.r1, n - 1), m.c1]),
     filters: Object.fromEntries([...doc.filters].map(([k, v]) => [String(k), [...v]])),
+    filterConds: doc.conds.size ? Object.fromEntries([...doc.conds].map(([k, v]) => [String(k), { ...v }])) : undefined,
     csv: {
       delimiter: doc.delim, lineEnding: doc.eol, encoding: doc.encoding, bom: doc.bom,
       trailingNewline: doc.trailingNewline, keepRows: doc.keepRows, keepCols: doc.keepCols,
@@ -234,6 +238,11 @@ export function sheetFromData(doc: Doc, file: SheetData) {
   doc.filters = new Map(Object.entries(filters)
     .filter(([k, v]) => isIndex(Number(k), MAX_COL) && Array.isArray(v))
     .map(([k, v]) => [Number(k), new Set(v.filter((x): x is string => typeof x === "string"))]));
+  const conds = file.filterConds && typeof file.filterConds === "object" ? file.filterConds : {};
+  const condText = (v: unknown) => (typeof v === "string" ? v.slice(0, 1000) : undefined);
+  doc.conds = new Map(Object.entries(conds)
+    .filter(([k, v]) => isIndex(Number(k), MAX_COL) && !!v && typeof v === "object" && isCondOp(v.op))
+    .map(([k, v]) => [Number(k), { op: v.op, a: condText(v.a), b: condText(v.b) }]));
   if (file.csv && typeof file.csv === "object") {
     doc.delim = DELIMS.has(file.csv.delimiter) ? file.csv.delimiter : ",";
     const csv = file.csv;

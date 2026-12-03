@@ -292,6 +292,7 @@ export class App {
     doc.csvLoaded();
     doc.widths.clear();
     doc.filters.clear();
+    doc.conds.clear();
     doc.view = null;
     // A heading row stays put when sorting/filtering (and shows as one).
     doc.frozenRows = looksLikeHeader(p.rows, (s) => !Number.isNaN(parseNum(s))) ? 1 : 0;
@@ -1004,7 +1005,7 @@ export class App {
     if (!this.renamingSheet) left.textContent = "";
     if (!d || d.loading !== null) { $("status-stats").textContent = ""; return; }
     if (!this.renamingSheet) this.renderSheetTabs(left);
-    if (d.filters.size) {
+    if (d.isFiltered()) {
       const b = el("button", { class: "item accent", text: "Clear filters", title: "Show all rows" });
       b.addEventListener("click", () => { d.clearFilters(); this.afterStructure(); });
       dims.append(b);
@@ -1203,7 +1204,7 @@ export class App {
       divider(),
       t("filter", toolButton({ icon: "filter", title: "Filter column", onClick: (b) => withDoc((d) => {
         const r = b.getBoundingClientRect();
-        openFilter(d, d.sel.ac, r.left, r.bottom + 4, () => this.afterStructure());
+        openFilter(d, d.sel.ac, r.left, r.bottom + 4, () => this.afterStructure(), (desc) => this.sort(d, d.sel.ac, desc));
       })() })),
       t("sum", toolButton({ icon: "sum", caret: true, title: "Functions", onClick: (b) => {
         if (!this.active) return;
@@ -1272,7 +1273,7 @@ export class App {
     if (!ready || !d) { this.formatBar.refresh(false); return; }
     this.tools.undo.set({ disabled: !d.canUndo });
     this.tools.redo.set({ disabled: !d.canRedo });
-    this.tools.filter.set({ on: d.filters.has(d.sel.ac) });
+    this.tools.filter.set({ on: d.isFiltered(d.sel.ac) });
     this.formatBar.refresh(ready);
   }
 
@@ -1346,7 +1347,7 @@ export class App {
       { label: "Find and replace", key: keys("Ctrl+H"), disabled: !d, action: () => this.find.open(true) },
       "sep",
       { label: "Unfreeze rows and columns", disabled: !d || (!d.frozenRows && !d.frozenCols), action: () => { d!.setFrozen(0, 0); this.afterFreeze(); } },
-      { label: "Clear all filters", disabled: !d?.filters.size, action: () => { d!.clearFilters(); this.afterStructure(); } },
+      { label: "Clear all filters", disabled: !d?.isFiltered(), action: () => { d!.clearFilters(); this.afterStructure(); } },
       { label: "Unhide all columns", disabled: !d?.hidden.size, action: () => { d!.setColumnsHidden("all", false); this.onChange(); } },
       "sep",
       { label: "Preferences…", key: keys("Ctrl+,"), action: () => this.preferences() },
@@ -1668,7 +1669,7 @@ export class App {
     if (zone === "corner") {
       showMenu([
         { label: "Select all", key: keys("Ctrl+A"), action: () => this.grid.selectAll() },
-        { label: "Clear all filters", disabled: !d.filters.size, action: () => { d.clearFilters(); this.afterStructure(); } },
+        { label: "Clear all filters", disabled: !d.isFiltered(), action: () => { d.clearFilters(); this.afterStructure(); } },
         { label: "Unhide all rows", disabled: !d.hiddenRowCount(), action: () => this.unhideRows() },
         { label: "Unhide all columns", disabled: !d.hidden.size, action: () => { d.setColumnsHidden("all", false); this.onChange(); } },
       ], x, y);
@@ -1845,8 +1846,8 @@ export class App {
       { label: "Sort sheet Z → A", action: () => this.sort(d, c, true) },
       "sep",
       { label: "More", children: [
-        { label: d.filters.has(c) ? "Edit filter…" : "Filter…", action: () => openFilter(d, c, x, y, () => this.afterStructure()) },
-        ...(d.filters.has(c) ? [{ label: "Remove filter", action: () => { d.setFilter(c, null); this.afterStructure(); } } as MenuItem] : []),
+        { label: d.isFiltered(c) ? "Edit filter…" : "Filter…", action: () => openFilter(d, c, x, y, () => this.afterStructure(), (desc) => this.sort(d, c, desc)) },
+        ...(d.isFiltered(c) ? [{ label: "Remove filter", action: () => { d.setFilter(c, null); this.afterStructure(); } } as MenuItem] : []),
         "sep",
         { label: `Freeze up to column ${colName(s.c1)}`, action: () => { d.setFrozen(d.frozenRows, s.c1 + 1); this.afterFreeze(); } },
         { label: "Unfreeze columns", disabled: !d.frozenCols, action: () => { d.setFrozen(d.frozenRows, 0); this.afterFreeze(); } },

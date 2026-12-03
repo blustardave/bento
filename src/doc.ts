@@ -1,3 +1,4 @@
+import { condMatches, type FilterCond } from "./filtercond";
 import { Delimiter, LineEnding, serialize } from "./csv";
 import { Encoding } from "./encoding";
 import { isErr } from "./fcore";
@@ -179,6 +180,8 @@ export class Doc {
 
   /** Per-column sets of values to hide. */
   filters = new Map<number, Set<string>>();
+  /** Per-column conditions ("greater than 10", "is not empty"): a row shows only if its cell passes. */
+  conds = new Map<number, FilterCond>();
   /** Display row → data row. null means "no filter" (identity). */
   view: Int32Array | null = null;
 
@@ -874,7 +877,7 @@ export class Doc {
     return !this.merges.some((m) => {
       const a = axis === "col" ? m.c0 : m.r0, b = axis === "col" ? m.c1 : m.r1;
       return b >= lo && a <= hi;
-    }) && !(axis === "row" && this.filters.size);
+    }) && !(axis === "row" && this.isFiltered());
   }
 
   /** Reorder columns/rows in place (no undo; see moveBlock). */
@@ -902,6 +905,7 @@ export class Doc {
       this.widths = new Map([...this.widths].map(([k, v]) => [map(k), v]));
       this.hidden = new Set([...this.hidden].map(map));
       this.filters = new Map([...this.filters].map(([k, v]) => [map(k), v]));
+      this.conds = new Map([...this.conds].map(([k, v]) => [map(k), v]));
     } else {
       // A new array: undo steps keep the old one, so it mustn't change under them.
       const rows = this.rows.slice();
@@ -1094,11 +1098,12 @@ export class Doc {
     let fx: CellChange[] = [];
     let oldCols = 0;
     let oldKeep = 0;
-    let oldMeta: [Map<number, number>, Set<number>, Map<number, Set<string>>] | null = null;
+    let oldMeta: [Map<number, number>, Set<number>, Map<number, Set<string>>, Map<number, FilterCond>] | null = null;
     const shiftMeta = () => {
       this.widths = shiftMap(this.widths, at, n);
       this.hidden = shiftSet(this.hidden, at, n);
       this.filters = shiftMap(this.filters, at, n);
+      this.conds = shiftMap(this.conds, at, n);
     };
     this.push({
       label: "Insert columns",
@@ -1108,7 +1113,7 @@ export class Doc {
         oldKeep = this.keepCols;
         // Kept whole, so undo puts widths back exactly (shifting them back
         // would let the copied widths land on the column to the left).
-        oldMeta = [this.widths, this.hidden, this.filters];
+        oldMeta = [this.widths, this.hidden, this.filters, this.conds];
         this.gridCols = Math.max(this.gridCols, this.cols) + n;
         const blanks = new Array<string>(n).fill("");
         const zeros = new Array<number>(n).fill(0);
@@ -1143,7 +1148,7 @@ export class Doc {
         }
         this.cols = oldCols;
         this.keepCols = oldKeep;
-        if (oldMeta) [this.widths, this.hidden, this.filters] = oldMeta;
+        if (oldMeta) [this.widths, this.hidden, this.filters, this.conds] = oldMeta;
       },
     });
   }
@@ -1154,7 +1159,7 @@ export class Doc {
     let fx: CellChange[] = [];
     let oldCols = 0;
     let oldKeep = 0;
-    let oldMeta: [Map<number, number>, Set<number>, Map<number, Set<string>>] | null = null;
+    let oldMeta: [Map<number, number>, Set<number>, Map<number, Set<string>>, Map<number, FilterCond>] | null = null;
     this.push({
       label: "Delete columns",
       selBefore: { ...this.sel },
@@ -1162,7 +1167,7 @@ export class Doc {
         oldCols = this.cols;
         oldKeep = this.keepCols;
         this.gridCols = Math.max(1, Math.max(this.gridCols, this.cols) - n);
-        oldMeta = [this.widths, this.hidden, this.filters];
+        oldMeta = [this.widths, this.hidden, this.filters, this.conds];
         removed = this.rows.map((row) => (row.length > at ? row.splice(at, n) : null));
         removedSt = this.rows.map((row) => { const st = this.rowStyles.get(row); return st && st.length > at ? st.splice(at, n) : null; });
         this.cols = Math.max(0, this.cols - Math.max(0, Math.min(n, this.cols - at)));
@@ -1171,6 +1176,7 @@ export class Doc {
         this.widths = shiftMap(new Map([...this.widths].filter(([k]) => !drop(k))), at + n, -n);
         this.hidden = shiftSet(new Set([...this.hidden].filter((k) => !drop(k))), at + n, -n);
         this.filters = shiftMap(new Map([...this.filters].filter(([k]) => !drop(k))), at + n, -n);
+        this.conds = shiftMap(new Map([...this.conds].filter(([k]) => !drop(k))), at + n, -n);
         fx = this.shiftFormulas("col", at, -n);
         this.remapMerges("col", (i) => (i < at ? i : i < at + n ? -1 : i - n));
         this.refreshView();
@@ -1183,7 +1189,7 @@ export class Doc {
         });
         this.cols = oldCols;
         this.keepCols = oldKeep;
-        if (oldMeta) [this.widths, this.hidden, this.filters] = oldMeta;
+        if (oldMeta) [this.widths, this.hidden, this.filters, this.conds] = oldMeta;
       },
     });
   }
@@ -1277,44 +1283,59 @@ export class Doc {
 
   /* ----------------------------- filters ----------------------------- */
 
-  /** Filter a column (hide rows holding these values), or with null/empty, stop filtering it. One undo step. */
-  setFilter(col: number, hiddenValues: Set<string> | null) {
-    const next = new Map(this.filters);
+  /** Is this column filtered (by values or a condition)? With no column: is any? */
+  isFiltered(col?: number): boolean {
+    return col === undefined ? this.filters.size + this.conds.size > 0 : this.filters.has(col) || this.conds.has(col);
+  }
+
+  /**
+   * Filter a column: hide rows holding these values and/or show only rows
+   * passing a condition. null/empty for both stops filtering it. One undo step.
+   */
+  setFilter(col: number, hiddenValues: Set<string> | null, cond: FilterCond | null = null) {
+    const next = new Map(this.filters), nextConds = new Map(this.conds);
     if (hiddenValues && hiddenValues.size) next.set(col, new Set(hiddenValues));
     else next.delete(col);
-    this.changeFilters(next, hiddenValues?.size ? "Filter" : "Remove filter");
+    if (cond) nextConds.set(col, { ...cond });
+    else nextConds.delete(col);
+    this.changeFilters(next, nextConds, next.has(col) || nextConds.has(col) ? "Filter" : "Remove filter");
   }
 
   clearFilters() {
-    if (!this.filters.size) return;
-    this.changeFilters(new Map(), "Clear filters");
+    if (!this.isFiltered()) return;
+    this.changeFilters(new Map(), new Map(), "Clear filters");
   }
 
-  private changeFilters(next: Map<number, Set<string>>, label: string) {
-    const before = this.filters;
+  private changeFilters(next: Map<number, Set<string>>, nextConds: Map<number, FilterCond>, label: string) {
+    const before = this.filters, beforeConds = this.conds;
     const same = before.size === next.size && [...next].every(([k, v]) => {
       const b = before.get(k);
       return !!b && b.size === v.size && [...v].every((x) => b.has(x));
+    }) && beforeConds.size === nextConds.size && [...nextConds].every(([k, v]) => {
+      const b = beforeConds.get(k);
+      return !!b && b.op === v.op && (b.a ?? "") === (v.a ?? "") && (b.b ?? "") === (v.b ?? "");
     });
     if (same) return;
     this.push({
       label,
       selBefore: { ...this.sel },
-      run: () => { this.filters = next; this.refreshView(); },
-      undo: () => { this.filters = before; this.refreshView(); },
+      run: () => { this.filters = next; this.conds = nextConds; this.refreshView(); },
+      undo: () => { this.filters = before; this.conds = beforeConds; this.refreshView(); },
     });
   }
 
   refreshView() {
     const hid = this.hiddenRows;
-    if (!this.filters.size && !hid.size) { this.view = null; return; }
+    if (!this.isFiltered() && !hid.size) { this.view = null; return; }
     const out: number[] = [];
     const start = this.frozenRows;
     for (let r = 0; r < start && r < this.rows.length; r++) if (!hid.has(this.rows[r])) out.push(r);
     const fs = [...this.filters];
+    const cs = [...this.conds];
     outer: for (let r = start; r < this.rows.length; r++) {
       if (hid.size && hid.has(this.rows[r])) continue;
       for (const [c, hide] of fs) if (hide.has(this.display(r, c))) continue outer;
+      for (const [c, cond] of cs) if (!condMatches(cond, this.display(r, c))) continue outer;
       out.push(r);
     }
     this.view = Int32Array.from(out);

@@ -826,7 +826,7 @@ export class Grid {
     // Corner cell.
     ctx.fillStyle = k.bg;
     ctx.fillRect(0, 0, rhw - L, this.hh - L);
-    if (d.filters.size) {
+    if (d.isFiltered()) {
       ctx.fillStyle = k.accent;
       this.funnel(rhw / 2 - 6, this.hh / 2 - 6);
     }
@@ -1816,7 +1816,7 @@ export class Grid {
       ctx.font = whole ? this.fontHeadBold : this.fontHead;
       ctx.fillStyle = whole ? "#fff" : inSel ? k.accentText : k.muted;
       ctx.fillText(colName(c), x + cw / 2, hh / 2 + 0.5);
-      if (d.filters.has(c)) {
+      if (d.isFiltered(c)) {
         ctx.fillStyle = k.accent;
         this.funnel(x + cw - 20, hh / 2 - 5);
       } else if (c === this.hoverCol && cw > 44) {
