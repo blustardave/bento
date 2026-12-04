@@ -235,18 +235,12 @@ export class App {
     if (this.active?.book === book && tab && tab.classList.contains("dirty") !== book.dirty) this.render();
   }
 
-  /** The zoom in the status bar and the count pill, for the open page. */
+  /** The count pill, for the open page (a page has no status bar; its zoom is in the toolbar). */
   private pageStatus() {
     cancelAnimationFrame(this.pageStatusFrame);
     this.pageStatusFrame = requestAnimationFrame(() => {
       const d = this.active;
       if (!d || !this.isPage(d)) return;
-      const dims = $("status-dims");
-      dims.textContent = "";
-      // The page's zoom, which also opens the zoom levels.
-      const zoom = el("button", { class: "item zoom", text: `${Math.round(this.pages.zoom * 100)}%`, title: keys("Zoom (Ctrl+= / Ctrl+-)") });
-      zoom.addEventListener("click", () => { const r = zoom.getBoundingClientRect(); this.pages.zoomMenu(r.left, r.top - 4); });
-      dims.append(zoom);
       this.renderCountPill();
     });
   }

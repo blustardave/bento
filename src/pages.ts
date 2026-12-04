@@ -12,13 +12,13 @@ import { EditorState, Selection, TextSelection, type Command, type Transaction }
 import { EditorView, type NodeView } from "prosemirror-view";
 import { history, undo, redo, undoDepth, redoDepth } from "prosemirror-history";
 import { keymap } from "prosemirror-keymap";
-import { baseKeymap, chainCommands, exitCode, setBlockType, toggleMark, wrapIn, lift } from "prosemirror-commands";
+import { baseKeymap, chainCommands, createParagraphNear, exitCode, liftEmptyBlock, setBlockType, splitBlockAs, toggleMark, wrapIn, lift } from "prosemirror-commands";
 import { liftListItem, sinkListItem, splitListItem, wrapInList } from "prosemirror-schema-list";
 import { inputRules, wrappingInputRule, textblockTypeInputRule, smartQuotes, ellipsis, emDash } from "prosemirror-inputrules";
 import { dropCursor } from "prosemirror-dropcursor";
 import type { MarkType, NodeType, Node as PMNode } from "prosemirror-model";
 import type { Book } from "./doc";
-import { PAGE_HUES, PageModel, alignOf, schema, type Align } from "./pagemodel";
+import { DEFAULT_SPACING, PAGE_HUES, PageModel, SPACINGS, alignOf, schema, spacingOf, type Align, type Spacing } from "./pagemodel";
 import { divider, grow, icon, toolButton, type ToolButton } from "./toolbar";
 import { showMenu, showPopover } from "./ui";
 import { el } from "./util";
@@ -52,6 +52,30 @@ function setAlign(align: Align): Command {
     return true;
   };
 }
+
+/** Set the line spacing of every paragraph in the selection. */
+function setSpacing(spacing: Spacing): Command {
+  return (state, dispatch) => {
+    const { from, to } = state.selection;
+    const tr = state.tr;
+    state.doc.nodesBetween(from, to, (node, pos) => {
+      if (node.type === N.paragraph) {
+        if (spacingOf(node.attrs) !== spacing) tr.setNodeMarkup(pos, undefined, { ...node.attrs, spacing });
+        return false;
+      }
+      return true;
+    });
+    if (!tr.docChanged) return false;
+    dispatch?.(tr.scrollIntoView());
+    return true;
+  };
+}
+
+/** Enter at the end of a line starts a paragraph that keeps the line's
+ *  alignment and spacing (ProseMirror's own Enter starts a plain one). */
+const splitKeep: Command = splitBlockAs((node, atEnd) => atEnd
+  ? { type: N.paragraph, attrs: { align: alignOf(node.attrs), spacing: node.type === N.paragraph ? spacingOf(node.attrs) : DEFAULT_SPACING } }
+  : null);
 
 /** A heading of this level (0 = title), keeping the block's alignment; or back to normal text. */
 function setStyle(level: number | null): Command {
@@ -204,7 +228,7 @@ const shortcuts = keymap({
   "Mod-Shift-8": toggleList(N.bullet_list),
   "Mod-Shift-9": toggleList(N.check_list),
   "Mod-Enter": chainCommands(toggleChecked, lineBreak),
-  "Enter": splitItem,
+  "Enter": chainCommands(splitItem, createParagraphNear, liftEmptyBlock, splitKeep),
   "Tab": sinkItem,
   "Shift-Tab": liftItem,
   "Shift-Enter": lineBreak,
@@ -334,7 +358,9 @@ export class PageEditor {
       e.preventDefault();
       this.setZoom(this.zoom * Math.exp(-e.deltaY * 0.01));
     }, { passive: false });
-    this.root.addEventListener("scroll", () => this.markOutline(), { passive: true });
+    // Once a frame at most, so a fast scroll stays smooth.
+    let marking = 0;
+    this.root.addEventListener("scroll", () => { if (!marking) marking = requestAnimationFrame(() => { marking = 0; this.markOutline(); }); }, { passive: true });
     new ResizeObserver(() => this.placeOutline()).observe(this.root);
   }
 
@@ -393,6 +419,7 @@ export class PageEditor {
     this.root.style.setProperty("--pz", String(z));
     if (save) localStorage.setItem("bento.pageZoom", String(z));
     this.placeOutline();
+    this.tools.zoom?.set({ text: this.zoomText() });
     this.hooks.onZoom(z);
   }
 
@@ -401,9 +428,11 @@ export class PageEditor {
     if (next) this.setZoom(next);
   }
 
-  zoomMenu(x: number, y: number) {
-    showMenu(ZOOMS.map((z) => ({ label: `${Math.round(z * 100)}%`, checked: Math.abs(this.zoom - z) < 0.001, action: () => this.setZoom(z) })), x, y, undefined, "up");
+  zoomMenu(x: number, y: number, onClose?: () => void) {
+    showMenu(ZOOMS.map((z) => ({ label: `${Math.round(z * 100)}%`, checked: Math.abs(this.zoom - z) < 0.001, action: () => this.setZoom(z) })), x, y, onClose);
   }
+
+  private zoomText() { return `${Math.round(this.zoom * 100)}%`; }
 
   private run(cmd: Command) {
     cmd(this.view.state, this.view.dispatch);
@@ -460,12 +489,14 @@ export class PageEditor {
     if (this.outline.hidden) return;
     const line = this.root.scrollTop + this.root.clientHeight * 0.25;
     let current: Element | null = null;
-    for (const b of this.outline.querySelectorAll<HTMLElement>("button")) {
-      b.classList.remove("on");
+    const buttons = this.outline.querySelectorAll<HTMLElement>("button");
+    for (const b of buttons) {
       const dom = this.view.nodeDOM(Number(b.dataset.pos)) as HTMLElement | null;
       if (dom && dom.offsetTop + this.paper.offsetTop <= line) current = b;
+      else break; // headings are in page order
     }
-    (current ?? this.outline.querySelector("button"))?.classList.add("on");
+    current ??= buttons[0] ?? null;
+    for (const b of buttons) if ((b === current) !== b.classList.contains("on")) b.classList.toggle("on");
   }
 
   /* ------------------------------ toolbar ------------------------------ */
@@ -485,7 +516,24 @@ export class PageEditor {
       })), r.left, r.bottom + 4, () => b.classList.remove("open"));
     } });
     styleBtn.el.classList.add("style-btn");
+    const zoomBtn = toolButton({ text: this.zoomText(), caret: true, title: keys("Zoom (Ctrl+= / Ctrl+-)"), onClick: (b) => {
+      const r = b.getBoundingClientRect();
+      b.classList.add("open");
+      this.zoomMenu(r.left, r.bottom + 4, () => b.classList.remove("open"));
+    } });
+    zoomBtn.el.classList.add("zoom-btn");
+    const spacingBtn = toolButton({ icon: "lineSpacing", title: "Line spacing", onClick: (b) => {
+      const r = b.getBoundingClientRect();
+      const now = spacingOf(this.view.state.selection.$from.parent.attrs);
+      b.classList.add("open");
+      showMenu(SPACINGS.map((v) => ({
+        label: v === "1" ? "Single" : v === "2" ? "Double" : v, checked: v === now,
+        action: () => this.run(setSpacing(v)),
+      })), r.left, r.bottom + 4, () => b.classList.remove("open"));
+    } });
     this.toolNodes = [
+      t("zoom", zoomBtn),
+      divider(),
       t("undo", toolButton({ icon: "undo", title: keys("Undo (Ctrl+Z)"), onClick: () => this.run(undo) })),
       t("redo", toolButton({ icon: "redo", title: keys("Redo (Ctrl+Y)"), onClick: () => this.run(redo) })),
       divider(),
@@ -502,6 +550,7 @@ export class PageEditor {
       t("center", toolButton({ icon: "alignC", title: keys("Centre (Ctrl+Shift+E)"), onClick: () => this.run(setAlign("center")) })),
       t("right", toolButton({ icon: "alignR", title: keys("Align right (Ctrl+Shift+R)"), onClick: () => this.run(setAlign("right")) })),
       t("justify", toolButton({ icon: "alignJ", title: keys("Justify (Ctrl+Shift+J)"), onClick: () => this.run(setAlign("justify")) })),
+      t("spacing", spacingBtn),
       divider(),
       t("bullets", toolButton({ icon: "listBullet", title: keys("Bulleted list (Ctrl+Shift+8)"), onClick: () => this.run(toggleList(N.bullet_list)) })),
       t("numbers", toolButton({ icon: "listNumber", title: keys("Numbered list (Ctrl+Shift+7)"), onClick: () => this.run(toggleList(N.ordered_list)) })),

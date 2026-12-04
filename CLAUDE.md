@@ -83,7 +83,8 @@ tests/*.test.ts          Standalone test scripts (see Tests)
 - File format: pages are written as version 3 (`kind: "page"`, `page.doc` = ProseMirror JSON); sheets are still written as version 2. Everything read goes through `pageFromJSON` (size/depth limits, the schema, attribute validation). The schema has no links, images or raw HTML; adding a node or mark that holds a URL or style needs a validator and a case in `tests/pages.test.ts`.
 - Text colour and highlight are marks holding a palette hue name (`PAGE_HUES`), never a CSS colour; the actual colours are per-theme CSS rules in `styles.css` (from `resolveColor`), so pages follow the theme. Checklists are their own nodes (`check_list` / `check_item` with a boolean `checked`), drawn by `CheckItemView`.
 - `pageCounts` caches per block node (nodes are immutable), so the word count after a keystroke only recounts the edited block. Toolbar, outline highlight and status updates run once per frame from `PageEditor.apply`; the outline (headings, shown beside the paper when there's room) rebuilds 250 ms after edits stop.
-- Page zoom is the `--pz` CSS variable on `#page-view` (text sizes are in `em`), saved in `bento.pageZoom`.
+- Page zoom is the `--pz` CSS variable on `#page-view` (text sizes are in `em`), saved in `bento.pageZoom`; its button is the first thing in the Words toolbar. A Words document has no status bar (only the count pill).
+- Paragraphs have no gap between them (as in Pages); line spacing is a per-paragraph `spacing` attribute (one of `SPACINGS`, default 1.5) and Enter carries it, and the alignment, to the next line (`splitKeep`).
 
 ### Formula engine (`fcore.ts` → `formula.ts` → `functions.ts`/`library.ts`)
 - One `Engine` per sheet, talking to its Doc through the `Host` interface; other sheets are reached via `host.sheet(name)`.

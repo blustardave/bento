@@ -2,7 +2,8 @@
  * Bento Pages: what a page can hold, and its contents in a Book.
  *
  * A page is a ProseMirror document. The schema is deliberately small:
- * paragraphs and headings (each with an alignment), quotes, bulleted,
+ * paragraphs (with an alignment and line spacing) and headings (with an
+ * alignment), quotes, bulleted,
  * numbered and check lists, dividers and line breaks; bold, italic,
  * underline, strikethrough, text colour and highlight (named palette
  * colours, so they suit every theme). No links, images or raw HTML yet, so
@@ -24,13 +25,27 @@ const align = (v: unknown): Align => (typeof v === "string" && ALIGNS.has(v) ? (
 const alignStyle = (a: unknown) => (align(a) === "left" ? {} : { style: `text-align: ${align(a)}` });
 const alignFromDOM = (dom: HTMLElement) => align(dom.style.textAlign);
 
+/** Line spacing, per paragraph: one of a few fixed steps (1.5 unless picked). */
+export const SPACINGS = ["1", "1.15", "1.5", "2"] as const;
+export type Spacing = (typeof SPACINGS)[number];
+export const DEFAULT_SPACING: Spacing = "1.5";
+const spacing = (v: unknown): Spacing => (SPACINGS as readonly unknown[]).includes(v) ? (v as Spacing) : DEFAULT_SPACING;
+const spacingFromDOM = (dom: HTMLElement) => spacing(dom.style.lineHeight);
+const paraStyle = (n: PMNode) => {
+  const css = [align(n.attrs.align) === "left" ? "" : `text-align: ${align(n.attrs.align)}`, spacing(n.attrs.spacing) === DEFAULT_SPACING ? "" : `line-height: ${spacing(n.attrs.spacing)}`].filter(Boolean).join("; ");
+  return css ? { style: css } : {};
+};
+
 const nodes: Record<string, NodeSpec> = {
   doc: { content: "block+" },
   paragraph: {
     content: "inline*", group: "block",
-    attrs: { align: { default: "left", validate: (v: unknown) => { if (!ALIGNS.has(v as string)) throw new RangeError("align"); } } },
-    parseDOM: [{ tag: "p", getAttrs: (dom) => ({ align: alignFromDOM(dom as HTMLElement) }) }],
-    toDOM: (n) => ["p", alignStyle(n.attrs.align), 0],
+    attrs: {
+      align: { default: "left", validate: (v: unknown) => { if (!ALIGNS.has(v as string)) throw new RangeError("align"); } },
+      spacing: { default: DEFAULT_SPACING, validate: (v: unknown) => { if (!(SPACINGS as readonly unknown[]).includes(v)) throw new RangeError("spacing"); } },
+    },
+    parseDOM: [{ tag: "p", getAttrs: (dom) => ({ align: alignFromDOM(dom as HTMLElement), spacing: spacingFromDOM(dom as HTMLElement) }) }],
+    toDOM: (n) => ["p", paraStyle(n), 0],
   },
   heading: {
     content: "inline*", group: "block", defining: true,
@@ -200,3 +215,4 @@ export function pageCounts(doc: PMNode): PageCounts {
 }
 
 export const alignOf = (attrs: Attrs): Align => align(attrs.align);
+export const spacingOf = (attrs: Attrs): Spacing => spacing(attrs.spacing);

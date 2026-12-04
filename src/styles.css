@@ -371,8 +371,10 @@ svg.ms { fill: currentColor !important; stroke: none !important; }
 #toolbar .div { width: 1px; height: 18px; background: var(--line-strong); margin: 0 6px; flex: none; }
 #toolbar .grow { flex: 1; }
 
-#progress { height: 2px; flex: none; background: transparent; position: relative; overflow: hidden; }
-#progress > div { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--accent); transition: width 120ms linear; }
+/* Takes no room: the bar is drawn over the top of what's below, so no strip of
+   the window's background shows between the title bar and the toolbar. */
+#progress { height: 0; flex: none; position: relative; z-index: 4; }
+#progress > div { position: absolute; top: 0; left: 0; height: 2px; width: 0; background: var(--accent); transition: width 120ms linear; }
 
 /* ------------------------------ cell bar ------------------------------ */
 
@@ -1457,10 +1459,12 @@ input.switch:focus-visible { outline: 2px solid var(--accent-soft); outline-offs
 /* ------------------------------ Bento Pages ------------------------------ */
 
 /* A page's tab hides the sheet's parts: grid, cell bar, sheet tabs. */
-/* The desk the paper sits on. The toolbar and the open tab share its colour,
-   so with the toolbar folded away the tab still runs into what's below it. */
-#app.page-mode { --desk: color-mix(in srgb, var(--chrome) 60%, var(--bg)); --tab-active: var(--desk); }
-.page-mode #toolbar { background: var(--desk); }
+/* The desk the paper sits on. The toolbar and the open tab are the same as
+   in a sheet; with the toolbar folded away the tab takes the desk's colour,
+   so it still runs into what's below it. A page has no status bar. */
+#app.page-mode { --desk: color-mix(in srgb, var(--chrome) 60%, var(--bg)); }
+#app.page-mode.toolbar-hidden { --tab-active: var(--desk); }
+.page-mode #status { display: none; }
 .page-mode #grid-wrap, .page-mode #cellbar { display: none; }
 #page-view {
   /* --pz: the page's zoom. Everything on the page is sized from it. */
@@ -1488,7 +1492,9 @@ input.switch:focus-visible { outline: 2px solid var(--accent-soft); outline-offs
 
 .page-text {
   outline: none;
-  font: calc(15px * var(--pz)) / 1.65 var(--font-ui);
+  /* As in Pages: no gap between paragraphs, so every line is the same
+     distance apart; a paragraph's line spacing can be changed (1.5 unless picked). */
+  font: calc(15px * var(--pz)) / 1.5 var(--font-ui);
   color: var(--text);
   caret-color: var(--accent);
   min-height: 100%;
@@ -1496,21 +1502,21 @@ input.switch:focus-visible { outline: 2px solid var(--accent-soft); outline-offs
   font-variant-ligatures: common-ligatures;
 }
 .page-text ::selection { background: var(--accent-soft); }
-.page-text p { margin: 0 0 0.7em; }
+.page-text p { margin: 0; }
 .page-text h1.title { font-size: 2.05em; line-height: 1.2; font-weight: 600; letter-spacing: -0.02em; margin: 0 0 0.45em; }
 .page-text h1 { font-size: 1.55em; line-height: 1.3; font-weight: 600; letter-spacing: -0.012em; margin: 1.2em 0 0.4em; }
 .page-text h2 { font-size: 1.25em; line-height: 1.35; font-weight: 600; letter-spacing: -0.005em; margin: 1.1em 0 0.35em; }
 .page-text h3 { font-size: 1.04em; line-height: 1.4; font-weight: 600; color: var(--text-2); margin: 1em 0 0.3em; }
 .page-text > :first-child { margin-top: 0; }
-.page-text ul, .page-text ol { margin: 0 0 0.7em; padding-left: 1.6em; }
-.page-text li { margin: 0 0 0.15em; padding-left: 0.15em; }
+.page-text ul, .page-text ol { margin: 0; padding-left: 1.6em; }
+.page-text li { margin: 0; padding-left: 0.15em; }
 .page-text li > p { margin: 0; }
-.page-text li > ul, .page-text li > ol { margin: 0.15em 0 0; }
+.page-text li > ul, .page-text li > ol { margin: 0; }
 /* The list markers carry the accent, like the highlight in the start screen's picture. */
 .page-text li::marker { color: var(--accent-text); }
 .page-text ol > li::marker { font-variant-numeric: tabular-nums; font-size: 0.93em; }
 .page-text blockquote {
-  margin: 0 0 0.7em; padding: 0.1em 0 0.1em 1.05em;
+  margin: 0.35em 0; padding: 0.1em 0 0.1em 1.05em;
   color: var(--text-2);
   box-shadow: inset 3px 0 0 var(--accent-soft);
 }
@@ -1527,7 +1533,7 @@ input.switch:focus-visible { outline: 2px solid var(--accent-soft); outline-offs
 .page-text ul[data-check] > li > .body { flex: 1; min-width: 0; }
 .page-text .tick {
   flex: none;
-  width: 1.05em; height: 1.05em; margin-top: 0.3em;
+  width: 1.05em; height: 1.05em; margin-top: 0.225em; /* centred on a 1.5 line */
   border-radius: 0.28em;
   background: var(--surface-2);
   display: grid; place-items: center;
@@ -1575,7 +1581,8 @@ input.switch:focus-visible { outline: 2px solid var(--accent-soft); outline-offs
 /* The text-style menu button shows the style's name. */
 #toolbar .tb.style-btn { width: 118px; justify-content: space-between; padding: 0 4px 0 9px; }
 #toolbar .tb.style-btn .txt { font-weight: 500; font-size: 13px; }
-#status .item.zoom { font-variant-numeric: tabular-nums; }
+#toolbar .tb.zoom-btn { width: 64px; justify-content: space-between; padding: 0 4px 0 9px; }
+#toolbar .tb.zoom-btn .txt { font-weight: 500; font-size: 13px; }
 
 /* Text colours and highlights: palette colours by name, per theme (generated from format.ts; light last, so Sunset's light sheet wins). */
 [data-theme="dark"] .page-text [data-color="gray"] { color: #aaa89f; }
@@ -1636,12 +1643,13 @@ input.switch:focus-visible { outline: 2px solid var(--accent-soft); outline-offs
 /* The word count, as in Pages: a small pill floating at the foot of the
    page; click it to count something else. */
 .count-pill {
-  position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 5;
+  position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); z-index: 5;
   display: inline-flex; align-items: center; gap: 6px;
   height: 28px; padding: 0 8px 0 12px; border-radius: 8px;
   font: 13px var(--font-ui); color: var(--text-2); white-space: nowrap;
-  background: color-mix(in srgb, var(--chrome) 82%, transparent);
-  -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+  /* Nearly solid rather than blurred: a blur behind it re-renders the text
+     under it on every frame of a scroll. */
+  background: color-mix(in srgb, var(--chrome) 94%, transparent);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 4px 14px -4px rgba(0, 0, 0, 0.12);
   transition: background var(--ease), color var(--ease);
 }

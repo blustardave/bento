@@ -30,7 +30,7 @@ const para = (text: string, attrs?: object) => ({ type: "paragraph", ...(attrs ?
     const N = schema.nodes, M = schema.marks;
     const doc = N.doc.create(null, [
       N.heading.create({ level: 0 }, schema.text("Title")),
-      N.paragraph.create({ align: "center" }, [schema.text("Hello "), schema.text("bold", [M.strong.create()]), schema.text(" world")]),
+      N.paragraph.create({ align: "center", spacing: "1.15" }, [schema.text("Hello "), schema.text("bold", [M.strong.create()]), schema.text(" world")]),
       N.bullet_list.create(null, [N.list_item.create(null, N.paragraph.create(null, schema.text("one")))]),
       N.ordered_list.create({ order: 3 }, [N.list_item.create(null, N.paragraph.create(null, schema.text("three")))]),
       N.blockquote.create(null, N.paragraph.create(null, schema.text("quoted"))),
@@ -86,7 +86,7 @@ const para = (text: string, attrs?: object) => ({ type: "paragraph", ...(attrs ?
     ok(await tryOpen(page([{ type: "script", content: [] }])), "unknown kinds of content are refused");
     ok(await tryOpen(page([{ type: "paragraph", content: [{ type: "text", text: "x", marks: [{ type: "link", attrs: { href: "javascript:alert(1)" } }] }] }])), "unknown marks (links) are refused");
     ok(await tryOpen(page([para("x", { align: "left;background:url(http://x)" })])), "alignment must be one of four words");
-    eq({ ...pageFromJSON({ type: "doc", content: [para("x", { onclick: "alert(1)" })] }).firstChild!.attrs }, { align: "left" }, "unknown attributes are dropped");
+    eq({ ...pageFromJSON({ type: "doc", content: [para("x", { onclick: "alert(1)" })] }).firstChild!.attrs }, { align: "left", spacing: "1.5" }, "unknown attributes are dropped");
     ok(await tryOpen(page([{ type: "heading", attrs: { level: 9 }, content: [] }])), "heading levels are 0–3");
     ok(await tryOpen(page([{ type: "ordered_list", attrs: { order: "1\" onmouseover=\"x" }, content: [{ type: "list_item", content: [para("x")] }] }])), "list numbers must be numbers");
     ok(await tryOpen(page([{ type: "list_item", content: [para("x")] }])), "content in the wrong place is refused");
@@ -99,6 +99,9 @@ const para = (text: string, attrs?: object) => ({ type: "paragraph", ...(attrs ?
     const newer = await tryOpen({ format: "bento", version: 4, kind: "page" });
     ok(newer && /newer version/.test(newer), "a file from a newer Bento says to update");
     eq(await tryOpen(page([para("fine", { align: "justify" })])), null, "a normal page opens");
+    eq(await tryOpen(page([para("fine", { spacing: "2" })])), null, "a picked line spacing opens");
+    ok(await tryOpen(page([para("x", { spacing: "3;color:red" })])), "line spacing must be one of the steps");
+    eq(pageFromJSON({ type: "doc", content: [para("x")] }).firstChild!.attrs.spacing, "1.5", "a page from before line spacing reads as 1.5");
   }
 
   // ---- checklists, text colour and highlight ----
