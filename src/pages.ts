@@ -8,17 +8,20 @@
  * a wide enough window, an outline lists its headings.
  */
 import "prosemirror-view/style/prosemirror.css";
-import { EditorState, Selection, TextSelection, type Command, type Transaction } from "prosemirror-state";
-import { EditorView, type NodeView } from "prosemirror-view";
+import { EditorState, Plugin, PluginKey, Selection, TextSelection, type Command, type Transaction } from "prosemirror-state";
+import { Decoration, DecorationSet, EditorView, type NodeView } from "prosemirror-view";
 import { history, undo, redo, undoDepth, redoDepth } from "prosemirror-history";
 import { keymap } from "prosemirror-keymap";
 import { baseKeymap, chainCommands, createParagraphNear, exitCode, liftEmptyBlock, setBlockType, splitBlockAs, toggleMark, wrapIn, lift } from "prosemirror-commands";
 import { liftListItem, sinkListItem, splitListItem, wrapInList } from "prosemirror-schema-list";
 import { inputRules, wrappingInputRule, textblockTypeInputRule, smartQuotes, ellipsis, emDash } from "prosemirror-inputrules";
 import { dropCursor } from "prosemirror-dropcursor";
-import type { MarkType, NodeType, Node as PMNode } from "prosemirror-model";
+import type { Attrs, MarkType, NodeType, Node as PMNode } from "prosemirror-model";
 import type { Book } from "./doc";
-import { DEFAULT_SPACING, PAGE_HUES, PageModel, SPACINGS, alignOf, schema, spacingOf, type Align, type Spacing } from "./pagemodel";
+import {
+  DEFAULT_SPACING, DEFAULT_STYLES, PAGE_HUES, PageModel, SPACINGS, STYLE_NAMES, alignOf, fontStack, paperOf, schema, setupOf, spacingOf, stylesOf,
+  type Align, type PageSetup, type Spacing, type StyleName, type TextStyle,
+} from "./pagemodel";
 import { divider, grow, icon, toolButton, type ToolButton } from "./toolbar";
 import { showMenu, showPopover } from "./ui";
 import { el } from "./util";
@@ -28,7 +31,7 @@ import { ZOOMS } from "./grid";
 /** New pages open a little zoomed out, so the whole width of the paper sits comfortably in the window. */
 const DEFAULT_ZOOM = 0.9;
 import { PageFind, findPlugin } from "./pagefind";
-import { resolveColor, colorLabel, type Hue } from "./format";
+import { FONTS, resolveColor, colorLabel, type Hue } from "./format";
 
 const N = schema.nodes, M = schema.marks;
 const LISTS = new Set([N.bullet_list, N.ordered_list, N.check_list]);
@@ -87,6 +90,110 @@ function setStyle(level: number | null): Command {
       : setBlockType(N.heading, { ...attrs, level })(state, dispatch);
   };
 }
+
+/* -------------------------- fonts, sizes, styles -------------------------- */
+
+const PAGE_SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 64, 72];
+const SPACES = [0, 2, 4, 6, 8, 10, 12, 16, 18, 24, 32];
+const fontName = (f: string) => (f === "Segoe UI" ? "Default" : f);
+const LEVEL_STYLE: StyleName[] = ["title", "h1", "h2", "h3"];
+/** The named style a block is in. */
+const styleNameOf = (node: PMNode): StyleName => (node.type === N.heading ? LEVEL_STYLE[node.attrs.level as number] : "body");
+const STYLE_LABEL: Record<StyleName, string> = { body: "Normal text", title: "Title", h1: "Heading 1", h2: "Heading 2", h3: "Heading 3" };
+
+/** Put this kind of mark (with these attributes) on the selection, or take it off (null). */
+function setMarkAttrs(type: MarkType, attrs: Attrs | null): Command {
+  return (state, dispatch) => {
+    const { from, to, empty, $from } = state.selection;
+    if (empty) {
+      const marks = type.removeFromSet(state.storedMarks || $from.marks());
+      dispatch?.(state.tr.setStoredMarks(attrs ? type.create(attrs).addToSet(marks) : marks));
+      return true;
+    }
+    const tr = state.tr.removeMark(from, to, type);
+    if (attrs) tr.addMark(from, to, type.create(attrs));
+    dispatch?.(tr.scrollIntoView());
+    return true;
+  };
+}
+
+/** A mark's attribute where the selection starts. */
+function markValue(state: EditorState, type: MarkType, key: string): unknown {
+  const { $from, empty } = state.selection;
+  const marks = empty ? (state.storedMarks || $from.marks()) : ($from.nodeAfter?.marks ?? $from.marks());
+  return type.isInSet(marks)?.attrs[key] ?? null;
+}
+
+/** The font and size where the cursor is: picked ones, else the paragraph's style's. */
+function fontAt(state: EditorState) {
+  const st = stylesOf(state.doc)[styleNameOf(state.selection.$from.parent)];
+  return { font: (markValue(state, M.font, "f") as string | null) ?? st.font, size: (markValue(state, M.size, "pt") as number | null) ?? st.size, style: st };
+}
+
+/** A font for the selection; its style's own font takes the mark off. */
+const setFont = (f: string): Command => (state, dispatch) => setMarkAttrs(M.font, f === fontAt(state).style.font ? null : { f })(state, dispatch);
+const setSize = (pt: number): Command => (state, dispatch) => setMarkAttrs(M.size, pt === fontAt(state).style.size ? null : { pt })(state, dispatch);
+/** One size bigger or smaller (Ctrl+Shift+. and Ctrl+Shift+, as in Docs and Pages). */
+const stepSize = (dir: 1 | -1): Command => (state, dispatch) => {
+  const now = fontAt(state).size;
+  const next = dir > 0 ? PAGE_SIZES.find((v) => v > now) : [...PAGE_SIZES].reverse().find((v) => v < now);
+  return next ? setSize(next)(state, dispatch) : false;
+};
+
+/** Change a named style: every paragraph in it follows. */
+function setStyleDef(name: StyleName, change: Partial<TextStyle>): Command {
+  return (state, dispatch) => {
+    const styles = stylesOf(state.doc);
+    dispatch?.(state.tr.setDocAttribute("styles", { ...styles, [name]: { ...styles[name], ...change } }));
+    return true;
+  };
+}
+
+/** What the text at the cursor looks like, as a change to its style (empty if it matches). */
+function styleOverrides(state: EditorState): Partial<TextStyle> {
+  const { font, size, style } = fontAt(state);
+  const bold = markActive(state, M.strong) || style.bold, italic = markActive(state, M.em) || style.italic;
+  const color = (markValue(state, M.color, "c") as string | null) ?? style.color;
+  const out: Partial<TextStyle> = {};
+  if (font !== style.font) out.font = font;
+  if (size !== style.size) out.size = size;
+  if (bold !== style.bold) out.bold = bold;
+  if (italic !== style.italic) out.italic = italic;
+  if (color !== style.color) out.color = color;
+  return out;
+}
+
+/** Make the cursor's style look like the text at the cursor (as Pages' "Update"), and take the now-needless marks off its paragraph(s). */
+const updateStyleToMatch: Command = (state, dispatch) => {
+  const change = styleOverrides(state);
+  if (!Object.keys(change).length) return false;
+  if (dispatch) {
+    const name = styleNameOf(state.selection.$from.parent);
+    const styles = stylesOf(state.doc);
+    const tr = state.tr.setDocAttribute("styles", { ...styles, [name]: { ...styles[name], ...change } });
+    const { from, to } = state.selection;
+    state.doc.nodesBetween(from, to, (node, pos) => {
+      if (!node.isTextblock) return true;
+      if (styleNameOf(node) === name) {
+        const a = pos + 1, b = pos + node.nodeSize - 1;
+        if (change.font) tr.removeMark(a, b, M.font);
+        if (change.size) tr.removeMark(a, b, M.size);
+        if (change.color !== undefined) tr.removeMark(a, b, M.color);
+        if (change.bold) tr.removeMark(a, b, M.strong);
+        if (change.italic) tr.removeMark(a, b, M.em);
+      }
+      return false;
+    });
+    dispatch(tr);
+  }
+  return true;
+};
+
+/** Change the page setup (paper, orientation, margins, pageless). */
+const setSetup = (change: Partial<PageSetup>): Command => (state, dispatch) => {
+  dispatch?.(state.tr.setDocAttribute("setup", { ...setupOf(state.doc), ...change }));
+  return true;
+};
 
 /** Take every mark off the selection. */
 const clearFormatting: Command = (state, dispatch) => {
@@ -215,6 +322,10 @@ const shortcuts = keymap({
   "Mod-u": toggleMark(M.underline),
   "Alt-Shift-5": toggleMark(M.strike), // Google Docs
   "Mod-Shift-x": toggleMark(M.strike), // Word / Pages
+  "Mod-Shift-.": stepSize(1),
+  "Mod->": stepSize(1),
+  "Mod-Shift-,": stepSize(-1),
+  "Mod-<": stepSize(-1),
   "Mod-\\": clearFormatting,
   "Mod-Alt-0": setStyle(null),
   "Mod-Alt-1": setStyle(1),
@@ -273,8 +384,55 @@ class CheckItemView implements NodeView {
   ignoreMutation(m: { target: Node }) { return m.target === this.box || m.target === this.dom; }
 }
 
+/* ------------------------------ pages ------------------------------ */
+// The paged view: the editor measures where each page ends (see
+// PageEditor.paginate) and puts a spacer there, as a widget, so the next line
+// starts on the next sheet. The sheets themselves are drawn behind the text:
+// one long paper, with the desk showing through the gaps (.page-sep).
+
+const pagesKey = new PluginKey<DecorationSet>("pages");
+const pagesPlugin = new Plugin<DecorationSet>({
+  key: pagesKey,
+  state: {
+    init: () => DecorationSet.empty,
+    apply: (tr, set) => (tr.getMeta(pagesKey) as DecorationSet | undefined) ?? set.map(tr.mapping, tr.doc),
+  },
+  props: { decorations: (s) => pagesKey.getState(s) },
+});
+/** The desk between two sheets, in CSS pixels at 100%. */
+const PAGE_GAP = 20;
+
+function gapWidget(h: number): HTMLElement {
+  const d = document.createElement("span");
+  d.className = "page-gap";
+  d.style.height = `${h}px`;
+  d.contentEditable = "false";
+  return d;
+}
+
+/** The lines of a block of text, top to bottom (client coordinates). */
+function lineBoxes(dom: HTMLElement, skip: (r: DOMRect) => boolean) {
+  const range = document.createRange();
+  range.selectNodeContents(dom);
+  const rects = [...range.getClientRects()].filter((r) => r.height > 0 && !skip(r)).sort((a, b) => a.top - b.top);
+  const lines: { top: number; bottom: number; left: number }[] = [];
+  for (const r of rects) {
+    const last = lines[lines.length - 1];
+    if (last && r.top < last.bottom - 2) { last.top = Math.min(last.top, r.top); last.bottom = Math.max(last.bottom, r.bottom); last.left = Math.min(last.left, r.left); }
+    else lines.push({ top: r.top, bottom: r.bottom, left: r.left });
+  }
+  return lines;
+}
+
+/** Where a page break before this block goes: before its list item when it opens one (so the bullet moves with it). */
+function blockAnchor(doc: PMNode, pos: number): number {
+  let $p = doc.resolve(pos);
+  while ($p.depth > 0 && $p.index() === 0 && ($p.parent.type === N.list_item || $p.parent.type === N.check_item)) $p = doc.resolve($p.before());
+  return $p.pos;
+}
+
 function plugins() {
-  return [typing, shortcuts, keymap(baseKeymap), history(), dropCursor({ color: "var(--accent)", width: 2 }), findPlugin];
+  return [typing, shortcuts, keymap(baseKeymap), history(), dropCursor({ color: "var(--accent)", width: 2 }), findPlugin, pagesPlugin];
 }
 
 /** A page's editor state, made the first time it's shown (plugins can't be in the file format's model). */
@@ -316,6 +474,12 @@ export class PageEditor {
   private paper: HTMLElement;
   private outline: HTMLElement;
   private tools: Record<string, ToolButton> = {};
+  private seps: HTMLElement;
+  /** How many sheets the page fills (1 when pageless). */
+  pages = 1;
+  private pageTimer = 0;
+  private lastBreaks = "";
+  private lookKey = "";
   private toolNodes: HTMLElement[] | null = null;
   /** Where each page was scrolled to, so switching tabs comes back to the same place. */
   private scrolls = new WeakMap<Book, number>();
@@ -324,7 +488,8 @@ export class PageEditor {
   private outlineDoc: PMNode | null = null;
 
   constructor(host: HTMLElement, private hooks: PageHooks) {
-    this.paper = el("div", { class: "paper" });
+    this.seps = el("div", { class: "page-seps", "aria-hidden": "true" });
+    this.paper = el("div", { class: "paper" }, this.seps);
     this.outline = el("nav", { class: "page-outline", "aria-label": "Outline", hidden: "" });
     this.root = el("div", { id: "page-view", hidden: "" }, this.paper);
     host.append(this.root, this.outline);
@@ -361,7 +526,8 @@ export class PageEditor {
     // Once a frame at most, so a fast scroll stays smooth.
     let marking = 0;
     this.root.addEventListener("scroll", () => { if (!marking) marking = requestAnimationFrame(() => { marking = 0; this.markOutline(); }); }, { passive: true });
-    new ResizeObserver(() => this.placeOutline()).observe(this.root);
+    new ResizeObserver(() => { this.placeOutline(); this.paginateSoon(); }).observe(this.root);
+    void document.fonts?.ready.then(() => this.paginateSoon());
   }
 
   private apply(tr: Transaction) {
@@ -373,6 +539,7 @@ export class PageEditor {
     if (tr.docChanged) {
       model.version++;
       this.hooks.onChange(this.book);
+      this.paginateSoon();
       this.scheduleOutline();
       if (this.find.isOpen) this.find.recount(); // typing or undo while searching
     }
@@ -393,11 +560,15 @@ export class PageEditor {
       this.book = book;
       this.view.updateState(ready(book.page as PageModel));
       this.root.hidden = false;
+      this.lastBreaks = "";
+      this.refresh();
+      this.paginate();
       this.root.scrollTop = this.scrolls.get(book) ?? 0;
       this.buildOutline();
     }
     this.root.hidden = false;
     this.refresh();
+    this.paginateSoon(0);
   }
 
   hide() {
@@ -420,6 +591,7 @@ export class PageEditor {
     if (save) localStorage.setItem("bento.pageZoom", String(z));
     this.placeOutline();
     this.tools.zoom?.set({ text: this.zoomText() });
+    this.paginateSoon(0);
     this.hooks.onZoom(z);
   }
 
@@ -499,23 +671,202 @@ export class PageEditor {
     for (const b of buttons) if ((b === current) !== b.classList.contains("on")) b.classList.toggle("on");
   }
 
+  /* ------------------------------ pages ------------------------------ */
+
+  private paginateSoon(delay = 60) {
+    clearTimeout(this.pageTimer);
+    this.pageTimer = window.setTimeout(() => this.paginate(), delay);
+  }
+
+  /**
+   * Lay the page out on sheets. Every line's place is measured as it would
+   * be with no breaks at all (the spacers already in the page are taken
+   * back out), so one pass is enough: a line that runs past a sheet's end
+   * gets a spacer before it, as tall as the rest of the sheet, both margins
+   * and the gap. A paragraph splits between lines; a heading moves with the
+   * paragraph after it; a single line taller than a sheet is left to run on.
+   */
+  private paginate() {
+    if (!this.showing) return;
+    const state = this.view.state;
+    const setup = setupOf(state.doc);
+    const { h, m } = paperOf(setup);
+    const z = this.zoom, margin = m * z, gap = PAGE_GAP * z, content = (h - 2 * m) * z;
+    const breaks: { pos: number; h: number }[] = [];
+    // The paper's width and margins first: they decide where the lines wrap.
+    this.layoutPaper(setup, this.pages);
+    if (!setup.pageless) {
+      const top0 = this.view.dom.getBoundingClientRect().top;
+      const gaps = [...this.view.dom.querySelectorAll<HTMLElement>(".page-gap")].map((g) => { const r = g.getBoundingClientRect(); return { top: r.top - top0, h: r.height }; });
+      const nat = (y: number) => { let less = 0; for (const g of gaps) if (g.top + g.h <= y + 0.5) less += g.h; return y - less; };
+      const isGap = (r: DOMRect) => gaps.some((g) => Math.abs(r.top - top0 - g.top) < 1 && Math.abs(r.height - g.h) < 1);
+      let end = content, start = 0;
+      let heading: { pos: number; top: number } | null = null;
+      const breakAt = (pos: number, top: number) => { breaks.push({ pos, h: end - top + 2 * margin + gap }); start = top; end = top + content; };
+      state.doc.descendants((node, pos) => {
+        if (!node.isTextblock && !node.isAtom) return true;
+        const dom = this.view.nodeDOM(pos);
+        if (!(dom instanceof HTMLElement)) return false;
+        const r = dom.getBoundingClientRect();
+        const top = nat(r.top - top0), bottom = nat(r.bottom - top0);
+        const before = () => {
+          if (heading && heading.top > start + 0.5) breakAt(heading.pos, heading.top); // keep a heading with what follows it
+          else if (top > start + 0.5) breakAt(blockAnchor(state.doc, pos), top);
+        };
+        if (bottom > end + 0.5) {
+          const lines = node.isTextblock ? lineBoxes(dom, isGap) : [];
+          if (!lines.length) before();
+          lines.forEach((l, i) => {
+            const lt = nat(l.top - top0), lb = nat(l.bottom - top0);
+            if (lb <= end + 0.5 || lt <= start + 0.5) return;
+            if (i === 0) { before(); return; }
+            const hit = this.view.posAtCoords({ left: l.left + 1, top: (l.top + l.bottom) / 2 });
+            if (hit && hit.pos > pos && hit.pos < pos + node.nodeSize - 1) breakAt(hit.pos, lt);
+          });
+        }
+        heading = node.type === N.heading ? { pos: blockAnchor(state.doc, pos), top } : null;
+        return false;
+      });
+    }
+    const n = breaks.length + 1;
+    this.layoutPaper(setup, n);
+    const key = breaks.map((b) => `${b.pos}:${Math.round(b.h)}`).join(",");
+    if (key !== this.lastBreaks) {
+      this.lastBreaks = key;
+      const set = DecorationSet.create(state.doc, breaks.map((b) => Decoration.widget(b.pos, () => gapWidget(b.h), { side: -1, key: `gap${Math.round(b.h)}`, ignoreSelection: true })));
+      this.view.dispatch(state.tr.setMeta(pagesKey, set).setMeta("addToHistory", false));
+    }
+    if (n !== this.pages) { this.pages = n; this.hooks.onUpdate(); }
+  }
+
+  /** The paper's size, margins and sheets. */
+  private layoutPaper(setup: PageSetup, n: number) {
+    const { w, h, m } = paperOf(setup);
+    const st = this.paper.style;
+    st.setProperty("--paper-w", String(w));
+    st.setProperty("--paper-h", String(h));
+    st.setProperty("--paper-m", String(m));
+    this.paper.classList.toggle("pageless", setup.pageless);
+    st.minHeight = setup.pageless ? "" : `calc((${n} * ${h} + ${n - 1} * ${PAGE_GAP}) * var(--pz) * 1px)`;
+    const seps = setup.pageless ? 0 : n - 1;
+    if (this.seps.childElementCount !== seps || this.seps.dataset.h !== String(h)) {
+      this.seps.dataset.h = String(h);
+      this.seps.replaceChildren(...Array.from({ length: seps }, (_, i) => {
+        const d = el("div", { class: "page-sep" });
+        d.style.top = `calc(${(i + 1) * (h + PAGE_GAP) - PAGE_GAP} * var(--pz) * 1px)`;
+        return d;
+      }));
+    }
+    // Printing uses the same paper and margins.
+    let print = document.getElementById("page-print") as HTMLStyleElement | null;
+    if (!print) { print = document.createElement("style"); print.id = "page-print"; document.head.append(print); }
+    const css = `@page { size: ${w}px ${h}px; margin: ${m}px; }`;
+    if (print.textContent !== css) print.textContent = css;
+  }
+
+  /** The page's text styles, as CSS variables (and their print colours). */
+  private look() {
+    const styles = stylesOf(this.view.state.doc), theme = this.theme();
+    const key = JSON.stringify(styles) + theme;
+    if (key === this.lookKey) return;
+    this.lookKey = key;
+    const st = this.paper.style;
+    for (const n of STYLE_NAMES) {
+      const s = styles[n];
+      st.setProperty(`--${n}-font`, fontStack(s.font));
+      st.setProperty(`--${n}-size`, String(s.size));
+      st.setProperty(`--${n}-weight`, s.bold ? "600" : "400");
+      st.setProperty(`--${n}-style`, s.italic ? "italic" : "normal");
+      st.setProperty(`--${n}-color`, (s.color && resolveColor(`@${s.color}`, theme)) || "var(--text)");
+      st.setProperty(`--${n}-pcolor`, (s.color && resolveColor(`@${s.color}`, "light")) || "#1f1e1d");
+      st.setProperty(`--${n}-before`, String(s.before));
+      st.setProperty(`--${n}-after`, String(s.after));
+    }
+  }
+
+  /** The page setup menu: paper, orientation, margins, or pageless. */
+  private setupMenu(b: HTMLElement) {
+    const s = setupOf(this.view.state.doc);
+    const r = b.getBoundingClientRect();
+    const go = (c: Partial<PageSetup>) => () => this.run(setSetup(c));
+    b.classList.add("open");
+    showMenu([
+      { label: "Pageless", checked: s.pageless, action: go({ pageless: !s.pageless }) },
+      "sep",
+      { label: "Paper size", disabled: s.pageless, children: [
+        { label: "US Letter", key: "8.5 × 11 in", checked: s.size === "letter", action: go({ size: "letter" }) },
+        { label: "A4", key: "210 × 297 mm", checked: s.size === "a4", action: go({ size: "a4" }) },
+      ] },
+      { label: "Orientation", children: [
+        { label: "Portrait", checked: !s.landscape, action: go({ landscape: false }) },
+        { label: "Landscape", checked: s.landscape, action: go({ landscape: true }) },
+      ] },
+      { label: "Margins", children: [
+        { label: "Narrow", key: "½ in", checked: s.margins === "narrow", action: go({ margins: "narrow" }) },
+        { label: "Normal", key: "1 in", checked: s.margins === "normal", action: go({ margins: "normal" }) },
+        { label: "Wide", key: "1½ in", checked: s.margins === "wide", action: go({ margins: "wide" }) },
+      ] },
+    ], Math.min(r.left, window.innerWidth - 240), r.bottom + 4, () => b.classList.remove("open"));
+  }
+
+  /** The text-style menu: pick a style; or update, change or reset the one the cursor is in. */
+  private styleMenu(b: HTMLElement) {
+    const r = b.getBoundingClientRect();
+    const state = this.view.state;
+    const styles = stylesOf(state.doc);
+    const name = styleNameOf(state.selection.$from.parent);
+    const cur = styles[name];
+    const label = STYLE_LABEL[name];
+    const change = (c: Partial<TextStyle>) => () => this.run(setStyleDef(name, c));
+    const isDefault = JSON.stringify(cur) === JSON.stringify(DEFAULT_STYLES[name]);
+    b.classList.add("open");
+    showMenu([
+      ...STYLES.map((s) => {
+        const n = s.level === null ? "body" : LEVEL_STYLE[s.level];
+        return {
+          label: s.label, checked: n === name, font: styles[n].font === "Segoe UI" ? undefined : styles[n].font,
+          key: s.level === null ? keys("Ctrl+Alt+0") : s.level > 0 ? keys(`Ctrl+Alt+${s.level}`) : undefined,
+          action: () => this.run(setStyle(s.level)),
+        };
+      }),
+      "sep",
+      { label: `Update “${label}” to match`, disabled: !Object.keys(styleOverrides(state)).length, action: () => this.run(updateStyleToMatch) },
+      { label: `Change “${label}”`, children: [
+        { label: "Font", children: FONTS.map((f) => ({ label: fontName(f), font: f === "Segoe UI" ? undefined : f, checked: cur.font === f, action: change({ font: f }) })) },
+        { label: "Size", children: PAGE_SIZES.map((pt) => ({ label: `${pt} pt`, checked: cur.size === pt, action: change({ size: pt }) })) },
+        { label: "Bold", checked: cur.bold, action: change({ bold: !cur.bold }) },
+        { label: "Italic", checked: cur.italic, action: change({ italic: !cur.italic }) },
+        { label: "Space before", children: SPACES.map((pt) => ({ label: `${pt} pt`, checked: cur.before === pt, action: change({ before: pt }) })) },
+        { label: "Space after", children: SPACES.map((pt) => ({ label: `${pt} pt`, checked: cur.after === pt, action: change({ after: pt }) })) },
+      ] },
+      { label: `Reset “${label}”`, disabled: isDefault, action: change({ ...DEFAULT_STYLES[name] }) },
+    ], r.left, r.bottom + 4, () => b.classList.remove("open"));
+  }
+
   /* ------------------------------ toolbar ------------------------------ */
 
   /** The toolbar's buttons (built once; App swaps them into #toolbar). */
   toolbar(): HTMLElement[] {
     if (this.toolNodes) return this.toolNodes;
     const t = (key: string, b: ToolButton) => { this.tools[key] = b; return b.el; };
-    const styleBtn = toolButton({ text: "Normal text", caret: true, title: "Text style", onClick: (b) => {
-      const r = b.getBoundingClientRect();
-      const now = this.styleLevel();
-      b.classList.add("open");
-      showMenu(STYLES.map((s) => ({
-        label: s.label, checked: s.level === now,
-        key: s.level === null ? keys("Ctrl+Alt+0") : s.level > 0 ? keys(`Ctrl+Alt+${s.level}`) : undefined,
-        action: () => this.run(setStyle(s.level)),
-      })), r.left, r.bottom + 4, () => b.classList.remove("open"));
-    } });
+    const styleBtn = toolButton({ text: "Normal text", caret: true, title: "Text style", onClick: (b) => this.styleMenu(b) });
     styleBtn.el.classList.add("style-btn");
+    const fontBtn = toolButton({ text: "Default", caret: true, title: "Font", onClick: (b) => {
+      const r = b.getBoundingClientRect();
+      const now = fontAt(this.view.state).font;
+      b.classList.add("open");
+      showMenu(FONTS.map((f) => ({ label: fontName(f), font: f === "Segoe UI" ? undefined : f, checked: f === now, action: () => this.run(setFont(f)) })),
+        r.left, r.bottom + 4, () => b.classList.remove("open"));
+    } });
+    fontBtn.el.classList.add("font-btn");
+    const sizeBtn = toolButton({ text: "11", caret: true, title: keys("Size (Ctrl+Shift+. / Ctrl+Shift+,)"), onClick: (b) => {
+      const r = b.getBoundingClientRect();
+      const now = fontAt(this.view.state).size;
+      b.classList.add("open");
+      showMenu(PAGE_SIZES.map((pt) => ({ label: String(pt), checked: pt === now, action: () => this.run(setSize(pt)) })),
+        r.left, r.bottom + 4, () => b.classList.remove("open"));
+    } });
+    sizeBtn.el.classList.add("psize-btn");
     const zoomBtn = toolButton({ text: this.zoomText(), caret: true, title: keys("Zoom (Ctrl+= / Ctrl+-)"), onClick: (b) => {
       const r = b.getBoundingClientRect();
       b.classList.add("open");
@@ -538,6 +889,8 @@ export class PageEditor {
       t("redo", toolButton({ icon: "redo", title: keys("Redo (Ctrl+Y)"), onClick: () => this.run(redo) })),
       divider(),
       t("style", styleBtn),
+      t("font", fontBtn),
+      t("size", sizeBtn),
       divider(),
       t("bold", toolButton({ icon: "bold", title: keys("Bold (Ctrl+B)"), onClick: () => this.run(toggleMark(M.strong)) })),
       t("italic", toolButton({ icon: "italic", title: keys("Italic (Ctrl+I)"), onClick: () => this.run(toggleMark(M.em)) })),
@@ -563,6 +916,7 @@ export class PageEditor {
       divider(),
       t("clear", toolButton({ icon: "clearFormat", title: keys("Clear formatting (Ctrl+\\)"), onClick: () => this.run(clearFormatting) })),
       grow(),
+      t("setup", toolButton({ icon: "page", title: "Page setup", onClick: (b) => this.setupMenu(b) })),
       t("find", toolButton({ icon: "search", title: keys("Find and replace (Ctrl+F)"), onClick: () => (this.find.isOpen ? this.find.close() : this.find.open(false)) })),
     ];
     this.refresh();
@@ -598,13 +952,19 @@ export class PageEditor {
 
   /** Light up the buttons that apply where the cursor is. */
   refresh() {
-    if (!this.toolNodes || !this.book) return;
+    if (!this.book) return;
+    this.look();
+    if (!this.toolNodes) return;
     const s = this.view.state;
     const tl = this.tools;
     const theme = this.theme();
     tl.undo.set({ disabled: undoDepth(s) === 0 });
     tl.redo.set({ disabled: redoDepth(s) === 0 });
     tl.style.set({ text: STYLES.find((x) => x.level === this.styleLevel())!.label });
+    const f = fontAt(s);
+    tl.font.set({ text: fontName(f.font) });
+    (tl.font.el.querySelector(".txt") as HTMLElement | null)?.style.setProperty("font-family", f.font === "Segoe UI" ? "" : `"${f.font}", var(--font-ui)`);
+    tl.size.set({ text: String(f.size) });
     tl.bold.set({ on: markActive(s, M.strong) });
     tl.italic.set({ on: markActive(s, M.em) });
     tl.underline.set({ on: markActive(s, M.underline) });

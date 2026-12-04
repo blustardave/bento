@@ -218,3 +218,10 @@ export async function removeFile(path: string): Promise<void> {
   const { invoke } = await import("@tauri-apps/api/core");
   await invoke("remove_file", { path });
 }
+
+/** Print (Words): the system print dialog, which also saves as PDF. */
+export async function printWindow(): Promise<void> {
+  if (!isTauri) { window.print(); return; }
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("print_page");
+}

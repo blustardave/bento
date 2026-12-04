@@ -1467,8 +1467,10 @@ input.switch:focus-visible { outline: 2px solid var(--accent-soft); outline-offs
 .page-mode #status { display: none; }
 .page-mode #grid-wrap, .page-mode #cellbar { display: none; }
 #page-view {
-  /* --pz: the page's zoom. Everything on the page is sized from it. */
+  /* --pz: the page's zoom. Everything on the page is sized from it; --pt is a
+     point at that zoom (sizes in a page are points, as in print). */
   --pz: 1;
+  --pt: calc(var(--pz) * 1.3333px);
   position: absolute; inset: 0;
   overflow: auto;
   background: var(--desk);
@@ -1476,41 +1478,82 @@ input.switch:focus-visible { outline: 2px solid var(--accent-soft); outline-offs
   scroll-padding: 48px 0;
 }
 #page-view[hidden] { display: none; }
-/* The sheet of paper: US Letter / A4 width with an inch of margin, rounded
-   like the rest of Bento, lifted off the desk by a soft shadow. */
+/* The paper: the page setup's size and margins (--paper-w/-h/-m, in CSS
+   pixels at 100%, set by pages.ts), rounded like the rest of Bento, lifted
+   off the desk by a soft shadow. In the paged view it's one long sheet with
+   the desk showing through between pages (.page-sep); it keeps its width in
+   a narrow window (the view scrolls sideways), so pages match print. */
 #page-view .paper {
-  width: calc(816px * var(--pz)); max-width: calc(100% - 48px);
-  min-height: calc(1056px * var(--pz));
+  --paper-w: 816; --paper-h: 1056; --paper-m: 96;
+  position: relative;
+  width: calc(var(--paper-w) * var(--pz) * 1px);
+  min-height: calc(var(--paper-h) * var(--pz) * 1px);
   margin: 32px auto 96px;
-  padding: calc(84px * var(--pz)) calc(96px * var(--pz)) calc(96px * var(--pz));
+  padding: calc(var(--paper-m) * var(--pz) * 1px);
   background: var(--bg);
   border-radius: 8px;
   box-shadow: 0 1px 2px rgba(31, 30, 29, 0.05), 0 10px 32px -6px rgba(31, 30, 29, 0.1);
 }
+#page-view .paper.pageless { max-width: calc(100% - 48px); }
 [data-theme="dark"] #page-view .paper, [data-theme="dusk"] #page-view .paper { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), 0 12px 36px -6px rgba(0, 0, 0, 0.35); }
-@media (max-width: 760px) { #page-view .paper { padding: 48px 36px 64px; margin-top: 16px; } }
+@media (max-width: 760px) { #page-view .paper.pageless { padding: 48px 36px 64px; margin-top: 16px; } }
+
+/* Between two sheets: a strip of desk over the paper (a little wider, to
+   cover its shadow), with rounded corners cut into the sheets either side. */
+.page-seps { position: absolute; inset: 0; pointer-events: none; z-index: 1; }
+.page-sep {
+  position: absolute; left: -40px; right: -40px;
+  height: calc(20px * var(--pz));
+  background: var(--desk);
+}
+.page-sep::before, .page-sep::after { content: ""; position: absolute; left: 40px; right: 40px; height: 8px; }
+.page-sep::before {
+  bottom: 100%;
+  background: radial-gradient(circle at 100% 0, transparent 7.5px, var(--desk) 8px) left bottom / 8px 8px no-repeat,
+              radial-gradient(circle at 0 0, transparent 7.5px, var(--desk) 8px) right bottom / 8px 8px no-repeat;
+}
+.page-sep::after {
+  top: 100%;
+  background: radial-gradient(circle at 100% 100%, transparent 7.5px, var(--desk) 8px) left top / 8px 8px no-repeat,
+              radial-gradient(circle at 0 100%, transparent 7.5px, var(--desk) 8px) right top / 8px 8px no-repeat;
+}
+/* The spacer that carries the text past the gap (a block, so it can split a paragraph between lines). */
+.page-text .page-gap { display: block; pointer-events: none; user-select: none; -webkit-user-select: none; }
 
 .page-text {
   outline: none;
-  /* As in Pages: no gap between paragraphs, so every line is the same
-     distance apart; a paragraph's line spacing can be changed (1.5 unless picked). */
-  font: calc(15px * var(--pz)) / 1.5 var(--font-ui);
-  color: var(--text);
+  /* The page's "Normal text" style (pages.ts sets these from the document);
+     no gap between paragraphs unless the style asks for one, and a
+     paragraph's line spacing can be changed (1.5 unless picked). */
+  font-family: var(--body-font, var(--font-ui));
+  font-size: calc(var(--body-size, 11) * var(--pt));
+  font-weight: var(--body-weight, 400);
+  font-style: var(--body-style, normal);
+  line-height: 1.5;
+  color: var(--body-color, var(--text));
   caret-color: var(--accent);
   min-height: 100%;
   user-select: text; -webkit-user-select: text;
   font-variant-ligatures: common-ligatures;
 }
 .page-text ::selection { background: var(--accent-soft); }
-.page-text p { margin: 0; }
-.page-text h1.title { font-size: 2.05em; line-height: 1.2; font-weight: 600; letter-spacing: -0.02em; margin: 0 0 0.45em; }
-.page-text h1 { font-size: 1.55em; line-height: 1.3; font-weight: 600; letter-spacing: -0.012em; margin: 1.2em 0 0.4em; }
-.page-text h2 { font-size: 1.25em; line-height: 1.35; font-weight: 600; letter-spacing: -0.005em; margin: 1.1em 0 0.35em; }
-.page-text h3 { font-size: 1.04em; line-height: 1.4; font-weight: 600; color: var(--text-2); margin: 1em 0 0.3em; }
+.page-text p { margin: calc(var(--body-before, 0) * var(--pt)) 0 calc(var(--body-after, 0) * var(--pt)); }
+/* The headings: each from its named style. */
+.page-text h1.title { letter-spacing: -0.02em; line-height: 1.2;
+  font-family: var(--title-font); font-size: calc(var(--title-size) * var(--pt)); font-weight: var(--title-weight); font-style: var(--title-style); color: var(--title-color);
+  margin: calc(var(--title-before) * var(--pt)) 0 calc(var(--title-after) * var(--pt)); }
+.page-text h1:not(.title) { letter-spacing: -0.012em; line-height: 1.3;
+  font-family: var(--h1-font); font-size: calc(var(--h1-size) * var(--pt)); font-weight: var(--h1-weight); font-style: var(--h1-style); color: var(--h1-color);
+  margin: calc(var(--h1-before) * var(--pt)) 0 calc(var(--h1-after) * var(--pt)); }
+.page-text h2 { letter-spacing: -0.005em; line-height: 1.35;
+  font-family: var(--h2-font); font-size: calc(var(--h2-size) * var(--pt)); font-weight: var(--h2-weight); font-style: var(--h2-style); color: var(--h2-color);
+  margin: calc(var(--h2-before) * var(--pt)) 0 calc(var(--h2-after) * var(--pt)); }
+.page-text h3 { line-height: 1.4;
+  font-family: var(--h3-font); font-size: calc(var(--h3-size) * var(--pt)); font-weight: var(--h3-weight); font-style: var(--h3-style); color: var(--h3-color);
+  margin: calc(var(--h3-before) * var(--pt)) 0 calc(var(--h3-after) * var(--pt)); }
 .page-text > :first-child { margin-top: 0; }
 .page-text ul, .page-text ol { margin: 0; padding-left: 1.6em; }
 .page-text li { margin: 0; padding-left: 0.15em; }
-.page-text li > p { margin: 0; }
 .page-text li > ul, .page-text li > ol { margin: 0; }
 /* The list markers carry the accent, like the highlight in the start screen's picture. */
 .page-text li::marker { color: var(--accent-text); }
@@ -1581,6 +1624,8 @@ input.switch:focus-visible { outline: 2px solid var(--accent-soft); outline-offs
 /* The text-style menu button shows the style's name. */
 #toolbar .tb.style-btn { width: 118px; justify-content: space-between; padding: 0 4px 0 9px; }
 #toolbar .tb.style-btn .txt { font-weight: 500; font-size: 13px; }
+#toolbar .tb.psize-btn { width: 46px; justify-content: space-between; padding: 0 4px 0 9px; }
+#toolbar .tb.psize-btn .txt { font-weight: 500; font-size: 13px; font-variant-numeric: tabular-nums; }
 #toolbar .tb.zoom-btn { width: 64px; justify-content: space-between; padding: 0 4px 0 9px; }
 #toolbar .tb.zoom-btn .txt { font-weight: 500; font-size: 13px; }
 
@@ -1657,3 +1702,45 @@ input.switch:focus-visible { outline: 2px solid var(--accent-soft); outline-offs
 .count-pill:hover, .count-pill.open { background: color-mix(in srgb, var(--chrome-hover) 90%, transparent); color: var(--text); }
 .count-pill b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
 .count-pill svg { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; opacity: 0.7; }
+
+/* ------------------------------ printing ------------------------------ */
+/* Printing (or saving a PDF of) a Words document: only the text, on the
+   page setup's paper and margins (an @page rule from pages.ts), in the
+   light theme's colours whatever the window's theme. */
+@media print {
+  html, body, #app { height: auto !important; overflow: visible !important; background: #fff !important; }
+  body > :not(#app), #app > :not(#main), #main > :not(#page-view),
+  .page-outline, .count-pill, .page-seps, .page-text .page-gap { display: none !important; }
+  #main { position: static !important; }
+  #page-view { position: static !important; overflow: visible !important; background: none !important; --pz: 1 !important; }
+  #page-view .paper { width: auto !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; box-shadow: none !important; background: none !important; border-radius: 0 !important; }
+  .page-text { color: var(--body-pcolor, #1f1e1d) !important; caret-color: transparent; }
+  .page-text h1.title { color: var(--title-pcolor) !important; }
+  .page-text h1:not(.title) { color: var(--h1-pcolor) !important; }
+  .page-text h2 { color: var(--h2-pcolor) !important; }
+  .page-text h3 { color: var(--h3-pcolor) !important; }
+  .page-text blockquote { color: #55534e !important; }
+  .page-text li[data-checked="true"] > .body { color: #8a8880 !important; }
+  .page-text li::marker { color: #c2602b; }
+  .page-text ::selection { background: transparent; }
+  .page-text p, .page-text li { orphans: 2; widows: 2; }
+  .page-text h1, .page-text h2, .page-text h3 { break-after: avoid; }
+  .page-text [data-color="gray"] { color: #6b6a65 !important; }
+  .page-text [data-color="red"] { color: #c4453a !important; }
+  .page-text [data-color="orange"] { color: #c2602b !important; }
+  .page-text [data-color="yellow"] { color: #9c7410 !important; }
+  .page-text [data-color="green"] { color: #3c7d3e !important; }
+  .page-text [data-color="teal"] { color: #2a7a78 !important; }
+  .page-text [data-color="blue"] { color: #2f6db3 !important; }
+  .page-text [data-color="purple"] { color: #7a4fb0 !important; }
+  .page-text [data-color="pink"] { color: #b4467f !important; }
+  .page-text [data-hl="gray"] { background: #ecebe5 !important; }
+  .page-text [data-hl="red"] { background: #f9e1dc !important; }
+  .page-text [data-hl="orange"] { background: #fbe6d7 !important; }
+  .page-text [data-hl="yellow"] { background: #f8efcf !important; }
+  .page-text [data-hl="green"] { background: #e1efdc !important; }
+  .page-text [data-hl="teal"] { background: #dcefed !important; }
+  .page-text [data-hl="blue"] { background: #e0e9f6 !important; }
+  .page-text [data-hl="purple"] { background: #ebe3f5 !important; }
+  .page-text [data-hl="pink"] { background: #f6e0ea !important; }
+}

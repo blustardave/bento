@@ -6,7 +6,8 @@
  * Version 1 held a single sheet at the top level; version 2 holds a list of
  * sheets. Version 3 adds Bento Pages: `kind: "page"` and the page's contents
  * (sheet files are still written as version 2, so older Bentos keep opening
- * them; an older Bento asked to open a page says to update). All are read.
+ * them; an older Bento asked to open a page says to update). Version 4 is a
+ * Words document with text styles, page setup, fonts and sizes. All are read.
  */
 import { isCondOp, type FilterCond } from "./filtercond";
 import { Delimiter, LineEnding } from "./csv";
@@ -19,9 +20,11 @@ import { MAX_COLS } from "./util";
 import { PageModel, pageFromJSON } from "./pagemodel";
 
 /** The newest file version this Bento reads. */
-export const BENTO_VERSION = 3;
+export const BENTO_VERSION = 4;
 /** What sheet files are written as. */
 const SHEET_VERSION = 2;
+/** What Words documents are written as (4: text styles, page setup, fonts and sizes). */
+const PAGE_VERSION = 4;
 
 /** One sheet's contents, as stored in the file. */
 export interface SheetData {
@@ -295,7 +298,7 @@ export function sheetFromData(doc: Doc, file: SheetData) {
 
 export async function encodeBento(book: Book): Promise<Uint8Array> {
   if (book.kind === "page" && book.page) {
-    return gzip(JSON.stringify({ format: "bento", version: 3, kind: "page", page: { doc: book.page.toJSON() } }));
+    return gzip(JSON.stringify({ format: "bento", version: PAGE_VERSION, kind: "page", page: { doc: book.page.toJSON() } }));
   }
   const file: BentoFileV2 = {
     format: "bento",

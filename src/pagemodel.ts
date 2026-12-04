@@ -5,11 +5,15 @@
  * paragraphs (with an alignment and line spacing) and headings (with an
  * alignment), quotes, bulleted,
  * numbered and check lists, dividers and line breaks; bold, italic,
- * underline, strikethrough, text colour and highlight (named palette
+ * underline, strikethrough, font, size, text colour and highlight (named palette
  * colours, so they suit every theme). No links, images or raw HTML yet, so
  * nothing in a page can reach out of it. Everything read from a file goes through the schema
  * (`Node.fromJSON` refuses unknown kinds of content) and attributes are
  * checked against short whitelists.
+ *
+ * The document itself carries its named text styles (Body, Title, Heading
+ * 1–3: font, size, weight, colour, spacing) and its page setup (paper,
+ * orientation, margins, or pageless).
  *
  * This file has no editor UI (that's pages.ts), so the file format and the
  * tests can use it without a page on screen.
@@ -36,8 +40,92 @@ const paraStyle = (n: PMNode) => {
   return css ? { style: css } : {};
 };
 
+/** The palette (as in sheets: format.ts HUES), by name. Colours themselves live in the stylesheet, per theme. */
+export const PAGE_HUES = ["gray", "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink"] as const;
+const HUE_SET = new Set<string>(PAGE_HUES);
+
+/* ------------------------------ fonts ------------------------------ */
+
+/** Every font a page may name (Mac and Windows lists together, so a file
+ *  from one opens on the other); "Segoe UI" stands for the system font. */
+export const PAGE_FONTS = ["Segoe UI", "Arial", "Helvetica Neue", "Avenir Next", "Calibri", "Georgia", "Cambria", "Times New Roman", "Verdana", "Menlo", "Consolas", "Source Serif 4"] as const;
+const FONT_SET = new Set<string>(PAGE_FONTS);
+const SERIF = new Set(["Georgia", "Cambria", "Times New Roman", "Source Serif 4"]);
+const MONO = new Set(["Menlo", "Consolas"]);
+/** A font's CSS stack: the font, its nearest match on the other system, then the generic family. */
+export function fontStack(f: string): string {
+  if (!FONT_SET.has(f) || f === "Segoe UI") return 'var(--font-ui)';
+  if (MONO.has(f)) return `"${f}", Menlo, Consolas, monospace`;
+  if (SERIF.has(f)) return `"${f}", Georgia, serif`;
+  return `"${f}", "Helvetica Neue", Arial, sans-serif`;
+}
+/** Sizes in points: a sane range, in half points. */
+const validSize = (v: unknown) => typeof v === "number" && v >= 4 && v <= 400 && Number.isInteger(v * 2);
+
+/* ------------------------------ styles ------------------------------ */
+
+/** The named text styles: change one and every paragraph in that style follows. */
+export const STYLE_NAMES = ["body", "title", "h1", "h2", "h3"] as const;
+export type StyleName = (typeof STYLE_NAMES)[number];
+export interface TextStyle {
+  font: string;
+  /** Points. */
+  size: number;
+  bold: boolean;
+  italic: boolean;
+  /** A palette colour, or null for the page's text colour. */
+  color: string | null;
+  /** Space above and below, in points. */
+  before: number;
+  after: number;
+}
+export type PageStyles = Record<StyleName, TextStyle>;
+export const DEFAULT_STYLES: PageStyles = {
+  body: { font: "Segoe UI", size: 11, bold: false, italic: false, color: null, before: 0, after: 0 },
+  title: { font: "Segoe UI", size: 24, bold: true, italic: false, color: null, before: 0, after: 8 },
+  h1: { font: "Segoe UI", size: 18, bold: true, italic: false, color: null, before: 16, after: 4 },
+  h2: { font: "Segoe UI", size: 14, bold: true, italic: false, color: null, before: 12, after: 3 },
+  h3: { font: "Segoe UI", size: 12, bold: true, italic: false, color: "gray", before: 10, after: 2 },
+};
+const validSpace = (v: unknown) => typeof v === "number" && v >= 0 && v <= 144 && Number.isInteger(v * 2);
+function checkStyles(v: unknown) {
+  if (!v || typeof v !== "object" || Array.isArray(v)) throw new RangeError("styles");
+  const o = v as Record<string, unknown>;
+  if (Object.keys(o).length !== STYLE_NAMES.length) throw new RangeError("styles");
+  for (const n of STYLE_NAMES) {
+    const st = o[n] as Record<string, unknown> | undefined;
+    if (!st || typeof st !== "object" || Object.keys(st).length !== 7) throw new RangeError("style");
+    if (!FONT_SET.has(st.font as string) || !validSize(st.size) || typeof st.bold !== "boolean" || typeof st.italic !== "boolean"
+      || !(st.color === null || HUE_SET.has(st.color as string)) || !validSpace(st.before) || !validSpace(st.after)) throw new RangeError("style");
+  }
+}
+
+/* ------------------------------ page setup ------------------------------ */
+
+export interface PageSetup { size: "letter" | "a4"; landscape: boolean; margins: "narrow" | "normal" | "wide"; pageless: boolean }
+export const DEFAULT_SETUP: PageSetup = { size: "letter", landscape: false, margins: "normal", pageless: false };
+/** Paper in CSS pixels (96 to the inch), and margins. */
+export const PAPER = { letter: { w: 816, h: 1056 }, a4: { w: 794, h: 1123 } } as const;
+export const MARGINS = { narrow: 48, normal: 96, wide: 144 } as const;
+function checkSetup(v: unknown) {
+  const o = v as Record<string, unknown> | null;
+  if (!o || typeof o !== "object" || Object.keys(o).length !== 4 || !(o.size === "letter" || o.size === "a4") || typeof o.landscape !== "boolean"
+    || !(o.margins === "narrow" || o.margins === "normal" || o.margins === "wide") || typeof o.pageless !== "boolean") throw new RangeError("setup");
+}
+/** The page's paper and margins, landscape applied. */
+export function paperOf(setup: PageSetup) {
+  const p = PAPER[setup.size];
+  return { w: setup.landscape ? p.h : p.w, h: setup.landscape ? p.w : p.h, m: MARGINS[setup.margins] };
+}
+export const stylesOf = (doc: PMNode): PageStyles => doc.attrs.styles as PageStyles;
+export const setupOf = (doc: PMNode): PageSetup => doc.attrs.setup as PageSetup;
+
 const nodes: Record<string, NodeSpec> = {
-  doc: { content: "block+" },
+  // The document carries its text styles and page setup.
+  doc: {
+    content: "block+",
+    attrs: { styles: { default: DEFAULT_STYLES, validate: checkStyles }, setup: { default: DEFAULT_SETUP, validate: checkSetup } },
+  },
   paragraph: {
     content: "inline*", group: "block",
     attrs: {
@@ -82,9 +170,6 @@ const nodes: Record<string, NodeSpec> = {
   },
 };
 
-/** The palette (as in sheets: format.ts HUES), by name. Colours themselves live in the stylesheet, per theme. */
-export const PAGE_HUES = ["gray", "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink"] as const;
-const HUE_SET = new Set<string>(PAGE_HUES);
 const hueAttr = { validate: (v: unknown) => { if (!HUE_SET.has(v as string)) throw new RangeError("colour"); } };
 const hueFrom = (v: string | null) => (v && HUE_SET.has(v) ? { c: v } : false);
 
@@ -117,6 +202,18 @@ const marks: Record<string, MarkSpec> = {
     attrs: { c: hueAttr },
     parseDOM: [{ tag: "span[data-color]", getAttrs: (dom) => hueFrom((dom as HTMLElement).getAttribute("data-color")) }],
     toDOM: (m) => ["span", { "data-color": m.attrs.c }, 0],
+  },
+  // A font or size picked for some text (over its style's). Kept when pasting
+  // only from Bento itself, so pasted pages don't bring their fonts along.
+  font: {
+    attrs: { f: { validate: (v: unknown) => { if (!FONT_SET.has(v as string)) throw new RangeError("font"); } } },
+    parseDOM: [{ tag: "span[data-font]", getAttrs: (dom) => { const f = (dom as HTMLElement).getAttribute("data-font"); return f && FONT_SET.has(f) ? { f } : false; } }],
+    toDOM: (m) => ["span", { "data-font": m.attrs.f, style: `font-family: ${fontStack(m.attrs.f)}` }, 0],
+  },
+  size: {
+    attrs: { pt: { validate: (v: unknown) => { if (!validSize(v)) throw new RangeError("size"); } } },
+    parseDOM: [{ tag: "span[data-size]", getAttrs: (dom) => { const pt = Number((dom as HTMLElement).getAttribute("data-size")); return validSize(pt) ? { pt } : false; } }],
+    toDOM: (m) => ["span", { "data-size": String(m.attrs.pt), style: `font-size: calc(${m.attrs.pt} * var(--pt))` }, 0],
   },
   highlight: {
     attrs: { c: hueAttr },
@@ -161,8 +258,10 @@ export class PageModel implements PageContent {
   get doc(): PMNode { return this.state.doc; }
 }
 
-export function emptyPage(): PMNode {
-  return schema.node("doc", null, [schema.node("paragraph")]);
+/** A new, empty page: A4 paper, unless the system is set up for US Letter (US, Canada, Mexico, the Philippines…). */
+export function emptyPage(locale = typeof navigator === "undefined" ? "en-US" : navigator.language): PMNode {
+  const letter = /-(US|CA|MX|PH|CL|CO|VE|PR|GT|CR|PA|SV|DO|NI)$/i.test(locale);
+  return schema.node("doc", { styles: DEFAULT_STYLES, setup: { ...DEFAULT_SETUP, size: letter ? "letter" : "a4" } }, [schema.node("paragraph")]);
 }
 
 /**

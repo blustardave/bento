@@ -229,6 +229,13 @@ fn forget_recent(app: tauri::AppHandle, state: tauri::State<'_, AccessState>, pa
     save_recent(&app, &a);
 }
 
+/// Print the window (a Words document's print stylesheet leaves only the
+/// page). The system print dialog also saves as PDF.
+#[tauri::command]
+fn print_page(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.print().map_err(|e| e.to_string())
+}
+
 /// Restart after an update has been installed (on Windows the installer
 /// restarts Bento itself; elsewhere it's up to us).
 #[tauri::command]
@@ -281,6 +288,27 @@ fn restart_app(app: tauri::AppHandle) {
 /// activates Bento, but you can't see it half-drawn. The page then calls
 /// `reveal_window`, which just makes it opaque. Elsewhere the window is
 /// simply shown then.
+/// A Mac window's buttons, laid out by macOS itself: an empty toolbar in the
+/// compact unified style gives the title bar the height of Bento's tab bar,
+/// and AppKit centres the buttons in it at their true size. (Moving them with
+/// Tauri's `trafficLightPosition` stretches the system's title bar view to a
+/// height it isn't drawn for, which squashes the buttons on recent macOS.)
+#[cfg(target_os = "macos")]
+fn fit_window_buttons(w: &tauri::WebviewWindow) {
+    use objc2::MainThreadOnly;
+    use objc2_app_kit::{NSToolbar, NSWindowToolbarStyle};
+    use objc2_foundation::NSString;
+    let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+    let Ok(ptr) = w.ns_window() else { return };
+    // SAFETY: as in set_window_alpha; setup runs on the main thread.
+    let ns: &objc2_app_kit::NSWindow = unsafe { &*(ptr as *const objc2_app_kit::NSWindow) };
+    let toolbar = NSToolbar::initWithIdentifier(NSToolbar::alloc(mtm), &NSString::from_str("bento.titlebar"));
+    #[allow(deprecated)]
+    toolbar.setShowsBaselineSeparator(false);
+    ns.setToolbar(Some(&toolbar));
+    ns.setToolbarStyle(NSWindowToolbarStyle::UnifiedCompact);
+}
+
 #[cfg(target_os = "macos")]
 fn set_window_alpha(w: &tauri::WebviewWindow, alpha: f64) {
     let apply = move |w: &tauri::WebviewWindow| {
@@ -386,6 +414,7 @@ fn mac_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         &cmd("save", "Save", Some("CmdOrCtrl+S"))?,
         &cmd("save-as", "Save As…", Some("CmdOrCtrl+Shift+S"))?,
         &cmd("export-csv", "Export as CSV…", Some("CmdOrCtrl+E"))?,
+        &cmd("print", "Print or Save as PDF…", Some("CmdOrCtrl+P"))?,
         &cmd("reopen-csv", "Reopen CSV with Other Settings…", None)?,
         &PredefinedMenuItem::separator(app)?,
         &cmd("close-tab", "Close Tab", Some("CmdOrCtrl+W"))?,
@@ -483,6 +512,7 @@ fn main() {
                 // there when macOS brings Bento to the front (see set_window_alpha).
                 #[cfg(target_os = "macos")]
                 {
+                    fit_window_buttons(&w);
                     set_window_alpha(&w, 0.0);
                     let _ = w.show();
                 }
@@ -511,7 +541,8 @@ fn main() {
             recent_files,
             note_recent,
             forget_recent,
-            restart_app
+            restart_app,
+            print_page
         ])
         .build(tauri::generate_context!())
         .expect("error while running Bento")

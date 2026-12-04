@@ -14,6 +14,7 @@ import { decodeBento, encodeBento, isBentoPath, looksLikeBento, sheetFromData, s
 import {
   FileRef, forgetRecent, hideFileExtension, isNotAllowed, isTauri, launchFiles, noteRecent, onFileDrop, onMenu, onOpenFiles, pickFiles, pickSavePath, readFile, setFilePreview,
   recentFiles, windowControls, writeFile,
+  printWindow,
 } from "./native";
 import { MenuItem, closeMenus, dialogKeys, formDialog, modal, showMenu, toast } from "./ui";
 import { ToolButton, divider, grow, icon, toolButton } from "./toolbar";
@@ -266,18 +267,26 @@ export class App {
     pill.hidden = !show;
     if (!show) return;
     const doc = (d!.book.page as PageModel).doc;
-    const all = pageCounts(doc)[COUNTS[this.countKind].key];
+    const key = COUNTS[this.countKind].key;
+    const all = key === "pages" ? this.pages.pages : pageCounts(doc)[key];
     const sel = this.pages.view.state.selection;
     const [one, many] = COUNTS[this.countKind].noun;
     pill.textContent = "";
-    if (!sel.empty) {
-      const picked = pageCounts(doc.cut(sel.from, sel.to))[COUNTS[this.countKind].key];
+    if (!sel.empty && key !== "pages") {
+      const picked = pageCounts(doc.cut(sel.from, sel.to))[key];
       pill.append(el("b", { text: formatInt(picked) }), ` of ${formatInt(all)} ${all === 1 ? one : many}`);
     } else pill.append(el("b", { text: formatInt(all) }), ` ${all === 1 ? one : many}`);
     const chevrons = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     chevrons.setAttribute("viewBox", "0 0 12 12"); chevrons.setAttribute("width", "12"); chevrons.setAttribute("height", "12");
     chevrons.innerHTML = '<path d="M3.5 4.75 6 2.25l2.5 2.5M3.5 7.25 6 9.75l2.5-2.5"/>';
     pill.append(chevrons);
+  }
+
+  /** Print the open Words document (the print dialog also saves a PDF). */
+  private printPage() {
+    if (!this.isPage()) return;
+    closeMenus();
+    printWindow().catch((e) => toast(`Couldn't print: ${e instanceof Error ? e.message : String(e)}`, true));
   }
 
   private countMenu() {
@@ -288,7 +297,7 @@ export class App {
     const r = pill.getBoundingClientRect();
     pill.classList.add("open");
     showMenu((Object.keys(COUNTS) as CountKind[]).map((k) => ({
-      label: COUNTS[k].label, key: formatInt(counts[COUNTS[k].key]), checked: k === this.countKind,
+      label: COUNTS[k].label, key: formatInt(COUNTS[k].key === "pages" ? this.pages.pages : counts[COUNTS[k].key as keyof PageCounts]), checked: k === this.countKind,
       action: () => { this.countKind = k; localStorage.setItem("bento.pageCount", k); this.renderCountPill(); },
     })), r.left, r.top - 6, () => pill.classList.remove("open"), "up");
   }
@@ -1605,6 +1614,7 @@ export class App {
       { label: "Save", key: keys("Ctrl+S"), disabled: !d, action: () => this.save() },
       { label: "Save as…", key: keys("Ctrl+Shift+S"), disabled: !d, action: () => this.save(d, true) },
       { label: "Export as CSV…", key: keys("Ctrl+E"), disabled: !d || page, action: () => this.exportCsv(d) },
+      { label: "Print or save as PDF…", key: keys("Ctrl+P"), disabled: !page, action: () => this.printPage() },
       ...(d?.source && !isBentoPath(d.source.name) ? [{ label: "Reopen CSV with other settings…", disabled: d.book.dirty, action: () => this.reopenCsv() } as MenuItem] : []),
       { label: "Close tab", key: keys("Ctrl+W"), disabled: !d, action: () => d && this.closeDoc(d) },
       ...(page ? [
@@ -1650,6 +1660,7 @@ export class App {
       case "save": if (d) this.save(d); break;
       case "save-as": if (d) this.save(d, true); break;
       case "export-csv": if (sheet) this.exportCsv(sheet); break;
+      case "print": this.printPage(); break;
       case "reopen-csv": if (sheet?.source && !isBentoPath(sheet.source.name) && !sheet.book.dirty) this.reopenCsv(); break;
       case "close-tab": if (d) this.closeDoc(d); else windowControls.close(); break;
       case "find": if (page) this.pages.find.open(false); else if (d) this.find.open(false); break;
@@ -1869,7 +1880,7 @@ export class App {
         ["Normal text", keys("Ctrl+Alt+0")], ["Heading 1–3", keys("Ctrl+Alt+1") + "–3"], ["Justify", keys("Ctrl+Shift+J")],
         ["Bulleted list", keys("Ctrl+Shift+8")], ["Numbered list", keys("Ctrl+Shift+7")], ["Checklist", keys("Ctrl+Shift+9")],
         ["Tick / untick", keys("Ctrl+Enter")], ["Indent / outdent", "Tab / ⇧Tab"], ["Strikethrough", keys("Ctrl+Shift+X")],
-        ["Line break", "⇧Enter"],
+        ["Line break", "⇧Enter"], ["Bigger / smaller text", keys("Ctrl+Shift+.") + " / ,"], ["Print or save as PDF", keys("Ctrl+P")],
       ]],
       ["Files & view", [
         ["New Numbers", keys("Ctrl+N")], ["New Words", keys("Ctrl+Shift+N")], ["Open", keys("Ctrl+O")], ["Save", keys("Ctrl+S")], ["Save as", keys("Ctrl+Shift+S")], ["Export CSV", keys("Ctrl+E")],
@@ -2846,6 +2857,7 @@ export class App {
         else if (ctrl && k === "o") { e.preventDefault(); this.openDialog(); }
         else if (ctrl && k === "s") { e.preventDefault(); this.save(d, e.shiftKey); }
         else if (ctrl && k === "w") { e.preventDefault(); this.closeDoc(d); }
+        else if (ctrl && !e.shiftKey && k === "p") { e.preventDefault(); this.printPage(); }
         else if (ctrl && !e.shiftKey && k === "f") { e.preventDefault(); this.pages.find.open(false); }
         else if (ctrl && k === "h" && (!isMac || e.shiftKey)) { e.preventDefault(); this.pages.find.open(true); }
         else if (ctrl && (e.key === "=" || e.key === "+")) { e.preventDefault(); this.pages.stepZoom(1); }
@@ -2970,12 +2982,13 @@ function newPageArt(): SVGElement {
   return wrap.firstElementChild as SVGElement;
 }
 
-type CountKind = "words" | "chars" | "noSpaces" | "paras";
-const COUNTS: Record<CountKind, { label: string; key: keyof PageCounts; noun: [string, string] }> = {
+type CountKind = "words" | "chars" | "noSpaces" | "paras" | "pages";
+const COUNTS: Record<CountKind, { label: string; key: keyof PageCounts | "pages"; noun: [string, string] }> = {
   words: { label: "Words", key: "words", noun: ["word", "words"] },
   chars: { label: "Characters", key: "chars", noun: ["character", "characters"] },
   noSpaces: { label: "Characters without spaces", key: "noSpaces", noun: ["character", "characters"] },
   paras: { label: "Paragraphs", key: "paras", noun: ["paragraph", "paragraphs"] },
+  pages: { label: "Pages", key: "pages", noun: ["page", "pages"] },
 };
 
 /** A file's name for its tab: without the type, which the hover card gives. */
