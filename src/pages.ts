@@ -516,18 +516,74 @@ export class PageEditor {
       const sel = hit ? Selection.near(doc.resolve(hit.pos)) : e.clientY > box.bottom ? Selection.atEnd(doc) : Selection.atStart(doc);
       this.view.focus();
       this.view.dispatch(this.view.state.tr.setSelection(sel));
+      this.dragSelect(e, true); // and dragging from there selects
     });
-    // Ctrl + wheel (or a trackpad pinch) zooms the page.
+    this.view.dom.addEventListener("mousedown", (e) => { if (e.button === 0 && e.detail === 1 && !e.shiftKey) this.dragSelect(e, false); });
+    // Ctrl + wheel (or a trackpad pinch) zooms the page. Passive, so scrolling
+    // stays with the system (a listener that can cancel a scroll makes WebKit
+    // scroll on the main thread, and the bounce at the top and bottom sticks).
+    // The web view itself never zooms (Tauri turns that off).
     this.root.addEventListener("wheel", (e) => {
-      if (!e.ctrlKey) return;
-      e.preventDefault();
-      this.setZoom(this.zoom * Math.exp(-e.deltaY * 0.01));
-    }, { passive: false });
+      if (e.ctrlKey) this.setZoom(this.zoom * Math.exp(-e.deltaY * 0.01));
+    }, { passive: true });
     // Once a frame at most, so a fast scroll stays smooth.
     let marking = 0;
     this.root.addEventListener("scroll", () => { if (!marking) marking = requestAnimationFrame(() => { marking = 0; this.markOutline(); }); }, { passive: true });
     new ResizeObserver(() => { this.placeOutline(); this.paginateSoon(); }).observe(this.root);
     void document.fonts?.ready.then(() => this.paginateSoon());
+  }
+
+  /**
+   * A drag that selects text. The browser stops extending a selection once
+   * the pointer leaves the page (the desk round it can't be selected), so
+   * from then on, and for a drag that began on the desk, this follows the
+   * pointer itself: to the nearest line, and scrolling while the pointer is
+   * above or below the view.
+   */
+  private dragSelect(start: MouseEvent, own: boolean) {
+    let anchor: number | null = own ? this.view.state.selection.anchor : null;
+    let at = { x: start.clientX, y: start.clientY };
+    let scroll = 0;
+    const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), Math.max(lo, hi));
+    const extend = () => {
+      if (anchor === null) return;
+      const box = this.view.dom.getBoundingClientRect(), vis = this.root.getBoundingClientRect();
+      const hit = this.view.posAtCoords({
+        left: clamp(at.x, box.left + 1, box.right - 1),
+        top: clamp(at.y, Math.max(box.top, vis.top) + 1, Math.min(box.bottom, vis.bottom) - 1),
+      });
+      if (!hit) return;
+      const st = this.view.state;
+      if (st.selection.anchor === anchor && st.selection.head === hit.pos) return;
+      this.view.dispatch(st.tr.setSelection(TextSelection.between(st.doc.resolve(anchor), st.doc.resolve(hit.pos))));
+    };
+    const tick = () => {
+      const vis = this.root.getBoundingClientRect();
+      const dy = at.y < vis.top ? at.y - vis.top : at.y > vis.bottom ? at.y - vis.bottom : 0;
+      if (!dy) { scroll = 0; return; }
+      this.root.scrollTop += Math.max(-40, Math.min(40, dy / 2));
+      extend();
+      scroll = requestAnimationFrame(tick);
+    };
+    const move = (e: MouseEvent) => {
+      if (!(e.buttons & 1)) { up(); return; }
+      at = { x: e.clientX, y: e.clientY };
+      if (anchor === null) {
+        const vis = this.root.getBoundingClientRect();
+        if (this.view.dom.contains(e.target as Node) && at.y > vis.top && at.y < vis.bottom) return; // the browser has it
+        anchor = this.view.state.selection.anchor;
+      }
+      e.preventDefault();
+      extend();
+      if (!scroll) scroll = requestAnimationFrame(tick);
+    };
+    const up = () => {
+      window.removeEventListener("mousemove", move, true);
+      window.removeEventListener("mouseup", up, true);
+      cancelAnimationFrame(scroll);
+    };
+    window.addEventListener("mousemove", move, true);
+    window.addEventListener("mouseup", up, true);
   }
 
   private apply(tr: Transaction) {
