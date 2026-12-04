@@ -166,9 +166,14 @@ function coloursAt(m: number, accent: string): { vars: Record<string, string>; d
 
 export interface Applied { chrome: Mode; sheet: Mode; mix: number }
 
+let switchTimer = 0;
+
 /** Put the chosen theme on the page: the whole window, and the sheet when Sunset keeps it light. */
 export function applyThemeToPage(accent: string, sheetEl: HTMLElement): Applied {
   const root = document.documentElement;
+  // Everything changes colour at once: with transitions left on, the things
+  // that fade (tabs, buttons) would lag behind the rest and seem to flash.
+  root.classList.add("theme-switch");
   const m = currentMix();
   for (const v of ALL) root.style.removeProperty(v);
   let mode: Mode;
@@ -186,6 +191,9 @@ export function applyThemeToPage(accent: string, sheetEl: HTMLElement): Applied 
   const light = sunset() && mode !== "light";
   if (light) sheetEl.dataset.theme = "light"; else delete sheetEl.dataset.theme;
   applyAccent(light ? accent : "clay", "light", sheetEl);
+  void root.offsetHeight; // apply the new colours now, while transitions are off
+  clearTimeout(switchTimer);
+  switchTimer = window.setTimeout(() => root.classList.remove("theme-switch"), 50);
   return { chrome: mode, sheet: light ? "light" : mode, mix: m };
 }
 

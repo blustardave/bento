@@ -232,8 +232,91 @@ fn forget_recent(app: tauri::AppHandle, state: tauri::State<'_, AccessState>, pa
 /// Print the window (a Words document's print stylesheet leaves only the
 /// page). The system print dialog also saves as PDF.
 #[tauri::command]
-fn print_page(window: tauri::WebviewWindow) -> Result<(), String> {
-    window.print().map_err(|e| e.to_string())
+fn print_page(window: tauri::WebviewWindow, width: f64, height: f64) -> Result<(), String> {
+    // The document's paper, in CSS pixels (96 to the inch).
+    if !(width.is_finite() && height.is_finite() && (100.0..=10_000.0).contains(&width) && (100.0..=10_000.0).contains(&height)) {
+        return Err("bad paper size".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        mac_print(&window, width, height)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        window.print().map_err(|e| e.to_string())
+    }
+}
+
+/// Print on a Mac with the print dialog set up for the document's own paper
+/// (in points, with no margins: the page draws its own), so the pages come
+/// out as they're laid out on screen. As wry's print, otherwise.
+#[cfg(target_os = "macos")]
+fn mac_print(window: &tauri::WebviewWindow, width: f64, height: f64) -> Result<(), String> {
+    window
+        .with_webview(move |wv| {
+            use objc2::rc::Retained;
+            use objc2::runtime::AnyObject;
+            use objc2::{msg_send, sel};
+            use objc2_app_kit::{NSPaperOrientation, NSPrintInfo, NSPrintOperation, NSPrintingPaginationMode, NSWindow};
+            use objc2_foundation::NSSize;
+            // SAFETY: Tauri runs this on the main thread with the live WKWebView
+            // and its window; printOperationWithPrintInfo: is WKWebView's own
+            // (macOS 11+, checked below) and returns a new print operation.
+            unsafe {
+                let webview = wv.inner() as *mut AnyObject;
+                let ns_window = wv.ns_window() as *const NSWindow;
+                if webview.is_null() || ns_window.is_null() {
+                    return;
+                }
+                let webview = &*webview;
+                let can: bool = msg_send![webview, respondsToSelector: sel!(printOperationWithPrintInfo:)];
+                if !can {
+                    return;
+                }
+                let info = NSPrintInfo::sharedPrintInfo();
+                info.setOrientation(if width > height { NSPaperOrientation::Landscape } else { NSPaperOrientation::Portrait });
+                info.setPaperSize(NSSize::new(width * 0.75, height * 0.75));
+                info.setTopMargin(0.0);
+                info.setBottomMargin(0.0);
+                info.setLeftMargin(0.0);
+                info.setRightMargin(0.0);
+                info.setHorizontallyCentered(false);
+                info.setVerticallyCentered(false);
+                info.setHorizontalPagination(NSPrintingPaginationMode::Clip);
+                info.setVerticalPagination(NSPrintingPaginationMode::Automatic);
+                let op: Retained<NSPrintOperation> = msg_send![webview, printOperationWithPrintInfo: &*info];
+                op.setCanSpawnSeparateThread(true);
+                op.runOperationModalForWindow_delegate_didRunSelector_contextInfo(&*ns_window, None, None, std::ptr::null_mut());
+            }
+        })
+        .map_err(|e| e.to_string())
+}
+
+/// Open a link from a Words document in the default browser or mail app.
+/// Only web and mail links: never a file, an app's own scheme, or anything
+/// that could start with a dash and be read as an option.
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    let ok_scheme = ["http://", "https://", "mailto:"].iter().any(|p| url.len() > p.len() && url[..p.len()].eq_ignore_ascii_case(p));
+    if !ok_scheme || url.len() > 2048 || url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"') {
+        return Err("That link can't be opened.".into());
+    }
+    #[cfg(target_os = "macos")]
+    let mut cmd = std::process::Command::new("/usr/bin/open");
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("rundll32.exe");
+        c.arg("url.dll,FileProtocolHandler");
+        c
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let mut cmd = std::process::Command::new("xdg-open");
+    let mut child = cmd.arg(&url).spawn().map_err(|e| e.to_string())?;
+    // Reap it once it's handed the link over (it exits right away).
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
 }
 
 /// Restart after an update has been installed (on Windows the installer
@@ -527,6 +610,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            open_url,
             read_file,
             set_file_preview,
             hide_file_extension,

@@ -96,6 +96,8 @@
 }
 
 * { box-sizing: border-box; }
+/* While the theme changes (theme.ts), nothing fades: it all switches together. */
+.theme-switch *, .theme-switch *::before, .theme-switch *::after { transition: none !important; }
 /* A part of the page with its own theme (Sunset's light sheet) needs its own
    text colour too: inherited, it would be the dark theme's light text. */
 #main[data-theme] { color: var(--text); }
@@ -1522,6 +1524,8 @@ input.switch:focus-visible { outline: 2px solid var(--accent-soft); outline-offs
 
 .page-text {
   outline: none;
+  /* Holds its blocks' margins, so the pages are measured from the text's own top. */
+  display: flow-root;
   /* The page's "Normal text" style (pages.ts sets these from the document);
      no gap between paragraphs unless the style asks for one, and a
      paragraph's line spacing can be changed (1.5 unless picked). */
@@ -1536,7 +1540,9 @@ input.switch:focus-visible { outline: 2px solid var(--accent-soft); outline-offs
   user-select: text; -webkit-user-select: text;
   font-variant-ligatures: common-ligatures;
 }
-.page-text ::selection { background: var(--accent-soft); }
+/* The selection: the accent, strong enough to see on a dark page. */
+.page-text ::selection { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+[data-theme="dark"] .page-text ::selection, [data-theme="dusk"] .page-text ::selection { background: color-mix(in srgb, var(--accent) 34%, transparent); }
 .page-text p { margin: calc(var(--body-before, 0) * var(--pt)) 0 calc(var(--body-after, 0) * var(--pt)); }
 /* The headings: each from its named style. */
 .page-text h1.title { letter-spacing: -0.02em; line-height: 1.2;
@@ -1551,7 +1557,9 @@ input.switch:focus-visible { outline: 2px solid var(--accent-soft); outline-offs
 .page-text h3 { line-height: 1.4;
   font-family: var(--h3-font); font-size: calc(var(--h3-size) * var(--pt)); font-weight: var(--h3-weight); font-style: var(--h3-style); color: var(--h3-color);
   margin: calc(var(--h3-before) * var(--pt)) 0 calc(var(--h3-after) * var(--pt)); }
-.page-text > :first-child { margin-top: 0; }
+/* The page's first line sits on the top margin (a heading's space above only
+   counts after something). */
+.page-text > :first-child { margin-top: 0 !important; }
 .page-text ul, .page-text ol { margin: 0; padding-left: 1.6em; }
 .page-text li { margin: 0; padding-left: 0.15em; }
 .page-text li > ul, .page-text li > ol { margin: 0; }
@@ -1591,6 +1599,95 @@ input.switch:focus-visible { outline: 2px solid var(--accent-soft); outline-offs
   transform: rotate(45deg);
 }
 .page-text li[data-checked="true"] > .body { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--line-strong); }
+
+/* Links: the accent, underlined softly (the link card opens them). */
+.page-text a { color: var(--accent-text); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent-text) 40%, transparent); text-underline-offset: 0.16em; text-decoration-thickness: 1px; cursor: text; }
+
+/* A page break: a quiet label in the text (nothing when printed). */
+.page-text .page-break {
+  display: flex; align-items: center; gap: 0.8em; margin: 0.4em 0;
+  font: 500 calc(8 * var(--pt)) var(--font-ui); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted);
+  user-select: none; -webkit-user-select: none; cursor: default;
+}
+.page-text .page-break::before, .page-text .page-break::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.page-text .page-break::after { order: 2; }
+.page-text .page-break .label { order: 1; }
+.page-text .page-break.ProseMirror-selectednode { outline: none; color: var(--accent-text); }
+.page-text .page-break.ProseMirror-selectednode::before, .page-text .page-break.ProseMirror-selectednode::after { background: var(--accent); }
+
+/* Pictures: their own size (up to the text's width) or a share of it; a
+   handle on the corner resizes one that's selected. */
+.page-text .page-img { display: flex; justify-content: center; margin: 0.5em 0; line-height: 0; }
+.page-text .page-img[data-align="left"] { justify-content: flex-start; }
+.page-text .page-img[data-align="right"] { justify-content: flex-end; }
+.page-text .page-img .frame { position: relative; display: block; max-width: 100%; }
+.page-text .page-img .frame.natural { width: calc(var(--nw, 300) * var(--pz) * 1px); }
+.page-text .page-img img { display: block; width: 100%; height: auto; border-radius: 2px; }
+.page-text .page-img.selected img, .page-text .page-img.resizing img { box-shadow: 0 0 0 2px var(--accent); }
+.page-text .img-handle {
+  position: absolute; right: -5px; bottom: -5px; width: 10px; height: 10px; border-radius: 50%;
+  background: var(--accent); box-shadow: 0 0 0 2px var(--bg); cursor: nwse-resize; display: none;
+}
+.page-text .page-img[data-align="right"] .img-handle { right: auto; left: -5px; cursor: nesw-resize; }
+.page-text .page-img.selected .img-handle, .page-text .page-img.resizing .img-handle { display: block; }
+
+/* Tables: always the text's width. The lines are drawn as backgrounds (not
+   borders), so a row carried onto the next sheet (.row-gap, padded by the
+   gap) has its lines only round its text, never across the gap. */
+.page-text .tableWrapper { margin: 0.5em 0; }
+.page-text table { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; }
+.page-text td, .page-text th {
+  --tline: var(--line-strong);
+  --lt: linear-gradient(transparent, transparent);
+  --ll: linear-gradient(transparent, transparent);
+  vertical-align: top; position: relative; text-align: left; font-weight: inherit;
+  padding: calc(var(--row-gap, 0px) + 4 * var(--pt)) calc(7 * var(--pt)) calc(4 * var(--pt));
+  background-image: var(--lt), var(--ll), linear-gradient(var(--tline), var(--tline)), linear-gradient(var(--tline), var(--tline));
+  background-position: left 0 top var(--row-gap, 0px), left bottom, right bottom, left bottom;
+  background-size: 100% 1px, 1px calc(100% - var(--row-gap, 0px)), 1px calc(100% - var(--row-gap, 0px)), 100% 1px;
+  background-repeat: no-repeat;
+}
+.page-text tr:first-child > *, .page-text tr.row-gap > * { --lt: linear-gradient(var(--tline), var(--tline)); }
+.page-text tr > :first-child { --ll: linear-gradient(var(--tline), var(--tline)); }
+.page-text th { background-color: color-mix(in srgb, var(--surface-2) 55%, transparent); font-weight: 600; }
+.page-text td > :first-child, .page-text th > :first-child { margin-top: 0; }
+.page-text td > :last-child, .page-text th > :last-child { margin-bottom: 0; }
+.page-text table.col-resize, body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
+.page-text .selectedCell::after { content: ""; position: absolute; inset: 0; background: var(--accent-soft); pointer-events: none; }
+.page-text.ProseMirror-hideselection .selectedCell ::selection { background: transparent; }
+
+/* The header, footer and page number, in each sheet's margins. */
+.page-marks { position: absolute; inset: 0; pointer-events: none; }
+.page-mark {
+  position: absolute; left: calc(var(--paper-m) * var(--pz) * 1px); right: calc(var(--paper-m) * var(--pz) * 1px);
+  height: calc(var(--paper-m) * var(--pz) * 1px);
+  display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 1em;
+  font: calc(9 * var(--pt)) var(--body-font, var(--font-ui)); color: var(--muted);
+  white-space: nowrap;
+}
+.page-mark span { overflow: hidden; text-overflow: ellipsis; }
+.page-mark .r { text-align: right; }
+
+/* The card under a link the cursor is in. */
+.link-card {
+  position: absolute; z-index: 6; display: flex; align-items: center; gap: 2px; max-width: 360px;
+  padding: 3px; border-radius: 8px; background: var(--raised); box-shadow: var(--shadow), 0 0 0 1px var(--line);
+  font: 12.5px var(--font-ui); white-space: nowrap;
+}
+.link-card[hidden] { display: none; }
+.link-card button { height: 26px; padding: 0 8px; border: 0; border-radius: 6px; background: none; color: var(--text-2); font: inherit; cursor: pointer; }
+.link-card button:hover { background: var(--hover, var(--surface-2)); color: var(--text); }
+.link-card .go { color: var(--accent-text); min-width: 0; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
+.link-card .go span { overflow: hidden; text-overflow: ellipsis; }
+
+/* The link, picture description, and header and footer dialogs. */
+.modal.form .page-form { display: flex; flex-direction: column; gap: 10px; margin: 12px 0 22px; min-width: 340px; }
+.modal.form .page-form .row { display: grid; grid-template-columns: 104px 1fr; align-items: center; gap: 10px; color: var(--text); }
+.modal.form .page-form .field { height: 32px; padding: 0 10px; font: inherit; color: var(--text); width: 100%; min-width: 0; }
+.modal.form .page-form select.field { padding: 0 6px; }
+.modal.form .page-form .field.bad { box-shadow: inset 0 0 0 1.5px var(--error); }
+.modal.form .page-form .check { display: flex; align-items: center; gap: 8px; margin-left: 114px; color: var(--text); }
+.modal.form .page-form .check input { accent-color: var(--accent); margin: 0; }
 
 /* Find: every match softly, the current one in the accent. */
 .page-text .find-hit { background: color-mix(in srgb, var(--accent) 16%, transparent); border-radius: 2px; }
@@ -1710,10 +1807,28 @@ input.switch:focus-visible { outline: 2px solid var(--accent-soft); outline-offs
 @media print {
   html, body, #app { height: auto !important; overflow: visible !important; background: #fff !important; }
   body > :not(#app), #app > :not(#main), #main > :not(#page-view),
-  .page-outline, .count-pill, .page-seps, .page-text .page-gap { display: none !important; }
+  .page-outline, .count-pill, .page-seps, .link-card, .img-handle { display: none !important; }
   #main { position: static !important; }
-  #page-view { position: static !important; overflow: visible !important; background: none !important; --pz: 1 !important; }
-  #page-view .paper { width: auto !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; box-shadow: none !important; background: none !important; border-radius: 0 !important; }
+  /* At 100%, with no desk between the sheets: the spacers then carry each
+     sheet's text to the top of the next printed page, exactly as on screen. */
+  #page-view { position: static !important; overflow: visible !important; background: none !important; --pz: 1 !important; --gapk: 0 !important; }
+  #page-view .paper {
+    width: calc(var(--paper-w) * 1px) !important; min-height: 0 !important; margin: 0 !important;
+    padding: calc(var(--paper-m) * 1px) calc(var(--paper-m) * 1px) 0 !important;
+    box-shadow: none !important; background: none !important; border-radius: 0 !important;
+  }
+  /* A pageless page flows onto the printer's pages, inside the @page margins. */
+  #page-view .paper.pageless { width: auto !important; max-width: none !important; padding: 0 !important; }
+  .paper.pageless .page-text p, .paper.pageless .page-text li { orphans: 2; widows: 2; }
+  .paper.pageless .page-text h1, .paper.pageless .page-text h2, .paper.pageless .page-text h3 { break-after: avoid; }
+  .page-text .page-break { visibility: hidden; }
+  .page-text, .page-marks { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .page-mark { color: #85837c !important; }
+  .page-text td, .page-text th { --tline: #d4d2cb !important; }
+  .page-text th { background-color: #f3f2ee !important; }
+  .page-text a { color: #b4553a !important; }
+  .page-text .page-img img { box-shadow: none !important; }
+  .page-text .selectedCell::after { display: none; }
   .page-text { color: var(--body-pcolor, #1f1e1d) !important; caret-color: transparent; }
   .page-text h1.title { color: var(--title-pcolor) !important; }
   .page-text h1:not(.title) { color: var(--h1-pcolor) !important; }
@@ -1723,8 +1838,6 @@ input.switch:focus-visible { outline: 2px solid var(--accent-soft); outline-offs
   .page-text li[data-checked="true"] > .body { color: #8a8880 !important; }
   .page-text li::marker { color: #c2602b; }
   .page-text ::selection { background: transparent; }
-  .page-text p, .page-text li { orphans: 2; widows: 2; }
-  .page-text h1, .page-text h2, .page-text h3 { break-after: avoid; }
   .page-text [data-color="gray"] { color: #6b6a65 !important; }
   .page-text [data-color="red"] { color: #c4453a !important; }
   .page-text [data-color="orange"] { color: #c2602b !important; }

@@ -1,7 +1,7 @@
 /* Bento Pages: the page file format, unsaved-change tracking, and crafted files. */
 import { Doc, Book } from "../src/doc";
 import { encodeBento, decodeBento, gunzip } from "../src/bento";
-import { DEFAULT_SETUP, DEFAULT_STYLES, PageModel, emptyPage, pageFromJSON, pageCounts, schema } from "../src/pagemodel";
+import { DEFAULT_HF, DEFAULT_SETUP, DEFAULT_STYLES, PageModel, emptyPage, hrefFromInput, pageFromJSON, pageCounts, safeHref, schema } from "../src/pagemodel";
 import { findAll } from "../src/pagefind";
 import { eq, ok, done } from "./assert";
 
@@ -41,7 +41,7 @@ const para = (text: string, attrs?: object) => ({ type: "paragraph", ...(attrs ?
     book.page = new PageModel(doc);
     const bytes = await encodeBento(book);
     const raw = JSON.parse(await gunzip(bytes));
-    eq([raw.version, raw.kind], [4, "page"], "pages are written as version 4, kind page");
+    eq([raw.version, raw.kind], [5, "page"], "pages are written as version 5, kind page");
     const back = emptyBook();
     await decodeBento(bytes, back, makeSheet(back));
     eq(back.kind, "page", "comes back as a page");
@@ -86,7 +86,7 @@ const para = (text: string, attrs?: object) => ({ type: "paragraph", ...(attrs ?
     ok(await tryOpen(page([{ type: "script", content: [] }])), "unknown kinds of content are refused");
     ok(await tryOpen(page([{ type: "paragraph", content: [{ type: "text", text: "x", marks: [{ type: "link", attrs: { href: "javascript:alert(1)" } }] }] }])), "unknown marks (links) are refused");
     ok(await tryOpen(page([para("x", { align: "left;background:url(http://x)" })])), "alignment must be one of four words");
-    eq({ ...pageFromJSON({ type: "doc", content: [para("x", { onclick: "alert(1)" })] }).firstChild!.attrs }, { align: "left", spacing: "1.5" }, "unknown attributes are dropped");
+    eq({ ...pageFromJSON({ type: "doc", content: [para("x", { onclick: "alert(1)" })] }).firstChild!.attrs }, { align: "left", spacing: "1.5", indent: 0, before: null, after: null }, "unknown attributes are dropped");
     ok(await tryOpen(page([{ type: "heading", attrs: { level: 9 }, content: [] }])), "heading levels are 0–3");
     ok(await tryOpen(page([{ type: "ordered_list", attrs: { order: "1\" onmouseover=\"x" }, content: [{ type: "list_item", content: [para("x")] }] }])), "list numbers must be numbers");
     ok(await tryOpen(page([{ type: "list_item", content: [para("x")] }])), "content in the wrong place is refused");
@@ -96,7 +96,7 @@ const para = (text: string, attrs?: object) => ({ type: "paragraph", ...(attrs ?
     const deep = '{"type":"blockquote","content":['.repeat(5000) + JSON.stringify(para("x")) + "]}".repeat(5000);
     ok(await tryOpen(`{"format":"bento","version":3,"kind":"page","page":{"doc":{"type":"doc","content":[${deep}]}}}`), "absurd nesting is refused without blowing the stack");
     ok(await tryOpen(page([para("x".repeat(21_000_000))])), "absurdly long text is refused");
-    const newer = await tryOpen({ format: "bento", version: 5, kind: "page" });
+    const newer = await tryOpen({ format: "bento", version: 6, kind: "page" });
     ok(newer && /newer version/.test(newer), "a file from a newer Bento says to update");
     eq(await tryOpen(page([para("fine", { align: "justify" })])), null, "a normal page opens");
     eq(await tryOpen(page([para("fine", { spacing: "2" })])), null, "a picked line spacing opens");
@@ -161,6 +161,71 @@ const para = (text: string, attrs?: object) => ({ type: "paragraph", ...(attrs ?
     const back = emptyBook();
     await decodeBento(await encodeBento(book), back, makeSheet(back));
     ok((back.page as PageModel).doc.eq(doc), "styles, setup, fonts and sizes survive a save");
+  }
+
+  // ---- indents, spacing, page breaks, links, pictures, tables, header and footer ----
+  {
+    const tryOpen = async (file: unknown) => { const b = emptyBook(); return rejects(decodeBento(await gz(file), b, makeSheet(b))); };
+    const PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const img = (attrs: object) => ({ type: "image", attrs: { src: PNG, ...attrs } });
+    const linked = (href: unknown) => page([{ type: "paragraph", content: [{ type: "text", text: "x", marks: [{ type: "link", attrs: { href } }] }] }]);
+    const cell = (text: string, attrs?: object) => ({ type: "table_cell", ...(attrs ? { attrs } : {}), content: [para(text)] });
+    const table = (rows: unknown[][]) => ({ type: "table", content: rows.map((r) => ({ type: "table_row", content: r })) });
+
+    eq(await tryOpen(page([para("x", { indent: 2, before: 6, after: 12.5 })])), null, "indent and space before/after open");
+    ok(await tryOpen(page([para("x", { indent: 99 })])), "an absurd indent is refused");
+    ok(await tryOpen(page([para("x", { indent: "1;color:red" })])), "an indent must be a whole number");
+    ok(await tryOpen(page([para("x", { before: "6pt" })])), "space before must be a number");
+    eq(await tryOpen(page([para("a"), { type: "page_break" }, para("b")])), null, "a page break opens");
+
+    eq(await tryOpen(linked("https://example.com/a?b=c#d")), null, "a web link opens");
+    eq(await tryOpen(linked("mailto:someone@example.com")), null, "a mail link opens");
+    ok(await tryOpen(linked("javascript:alert(1)")), "a script link is refused");
+    ok(await tryOpen(linked("file:///etc/passwd")), "a file link is refused");
+    ok(await tryOpen(linked("https://example.com/\" onmouseover=\"x")), "a link with spaces or quotes-in-attributes tricks is refused");
+    ok(await tryOpen(linked("data:text/html,<script>")), "a data link is refused");
+    eq(safeHref("http://localhost:1420/x"), "http://localhost:1420/x", "http is fine");
+    eq(safeHref("https://"), null, "a link needs a host");
+    eq(hrefFromInput("example.com/page"), "https://example.com/page", "a bare address becomes https");
+    eq(hrefFromInput("me@example.com"), "mailto:me@example.com", "an email address becomes mailto");
+    eq(hrefFromInput("javascript:alert(1)"), null, "typing a script link gives nothing");
+    eq(hrefFromInput("hello"), null, "a plain word isn't a link");
+
+    eq(await tryOpen(page([img({ width: 0.5, align: "left", alt: "A cat" })])), null, "a picture opens");
+    eq(await tryOpen(page([img({})])), null, "a picture at its own size opens");
+    ok(await tryOpen(page([img({ src: "https://tracker.example/pixel.png" })])), "a remote picture is refused (it would phone home)");
+    ok(await tryOpen(page([img({ src: "data:text/html;base64,PHNjcmlwdD4=" })])), "a data URL that isn't a picture is refused");
+    ok(await tryOpen(page([img({ width: 3 })])), "a picture wider than the page is refused");
+    ok(await tryOpen(page([img({ align: "javascript" })])), "a picture's alignment is checked");
+    ok(await tryOpen(page([img({ src: "data:image/png;base64," + "A".repeat(21_000_000) })])), "an absurdly large picture is refused");
+
+    eq(await tryOpen(page([table([[cell("a"), cell("b")], [cell("c", { colspan: 1, rowspan: 1, colwidth: [120] }), cell("d")]])])), null, "a table opens");
+    ok(await tryOpen(page([table([[cell("a", { colspan: "2\" x" })]])])), "a cell's span must be a whole number");
+    ok(await tryOpen(page([table([[cell("a", { colspan: 1e9 })]])])), "an absurd span is refused");
+    ok(await tryOpen(page([table([[cell("a", { colwidth: ["100px"] })]])])), "column widths must be numbers");
+    ok(await tryOpen(page([table([[{ type: "table_cell", content: [{ type: "page_break" }] }]])])), "a page break can't go in a cell");
+    ok(await tryOpen(page([{ type: "table_row", content: [cell("a")] }])), "a row outside a table is refused");
+
+    const withHf = (hf: object) => ({ format: "bento", version: 5, kind: "page", page: { doc: { type: "doc", attrs: { hf }, content: [para("x")] } } });
+    eq(await tryOpen(withHf({ header: "Report", footer: "Draft", numbers: "footer-right", skipFirst: true })), null, "a header and footer open");
+    ok(await tryOpen(withHf({ ...DEFAULT_HF, numbers: "everywhere" })), "page numbers go in one of a few places");
+    ok(await tryOpen(withHf({ ...DEFAULT_HF, header: "x".repeat(1000) })), "an absurd header is refused");
+    ok(await tryOpen(withHf({ ...DEFAULT_HF, extra: 1 })), "a header can't carry anything else");
+    eq(pageFromJSON({ type: "doc", content: [para("x")] }).attrs.hf, DEFAULT_HF, "an older page has no header or footer");
+
+    // Round trip.
+    const doc = pageFromJSON({ type: "doc", attrs: { hf: { header: "H", footer: "F", numbers: "header-right", skipFirst: false } }, content: [
+      para("indented", { indent: 1, before: 4, after: 8 }),
+      { type: "paragraph", content: [{ type: "text", text: "link", marks: [{ type: "link", attrs: { href: "https://example.com" } }] }] },
+      { type: "page_break" },
+      img({ width: 0.25, align: "right", alt: "dot" }),
+      table([[cell("a"), cell("b", { colspan: 1, rowspan: 1, colwidth: [200] })]]),
+    ] });
+    const book = emptyBook(); book.kind = "page"; book.page = new PageModel(doc);
+    const back = emptyBook();
+    await decodeBento(await encodeBento(book), back, makeSheet(back));
+    ok((back.page as PageModel).doc.eq(doc), "indents, links, breaks, pictures, tables and the header survive a save");
+    eq(pageCounts(doc).words, 4, "words in tables count");
   }
 
   // ---- find ----

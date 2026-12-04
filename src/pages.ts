@@ -8,22 +8,33 @@
  * a wide enough window, an outline lists its headings.
  */
 import "prosemirror-view/style/prosemirror.css";
-import { EditorState, Plugin, PluginKey, Selection, TextSelection, type Command, type Transaction } from "prosemirror-state";
+import "prosemirror-gapcursor/style/gapcursor.css";
+import { AllSelection, EditorState, NodeSelection, Plugin, PluginKey, Selection, TextSelection, type Command, type Transaction } from "prosemirror-state";
 import { Decoration, DecorationSet, EditorView, type NodeView } from "prosemirror-view";
 import { history, undo, redo, undoDepth, redoDepth } from "prosemirror-history";
 import { keymap } from "prosemirror-keymap";
 import { baseKeymap, chainCommands, createParagraphNear, exitCode, liftEmptyBlock, setBlockType, splitBlockAs, toggleMark, wrapIn, lift } from "prosemirror-commands";
 import { liftListItem, sinkListItem, splitListItem, wrapInList } from "prosemirror-schema-list";
-import { inputRules, wrappingInputRule, textblockTypeInputRule, smartQuotes, ellipsis, emDash } from "prosemirror-inputrules";
+import { InputRule, inputRules, wrappingInputRule, textblockTypeInputRule, smartQuotes, ellipsis, emDash } from "prosemirror-inputrules";
 import { dropCursor } from "prosemirror-dropcursor";
-import type { Attrs, MarkType, NodeType, Node as PMNode } from "prosemirror-model";
+import { gapCursor } from "prosemirror-gapcursor";
+import {
+  addColumnAfter, addColumnBefore, addRowAfter, addRowBefore, CellSelection, deleteColumn, deleteRow, deleteTable, goToNextCell, isInTable,
+  mergeCells, splitCell, tableEditing, toggleHeaderRow,
+} from "prosemirror-tables";
+import type { Attrs, Mark, MarkType, NodeType, Node as PMNode } from "prosemirror-model";
 import type { Book } from "./doc";
 import {
-  DEFAULT_SPACING, DEFAULT_STYLES, PAGE_HUES, PageModel, SPACINGS, STYLE_NAMES, alignOf, fontStack, paperOf, schema, setupOf, spacingOf, stylesOf,
-  type Align, type PageSetup, type Spacing, type StyleName, type TextStyle,
+  DEFAULT_SPACING, DEFAULT_STYLES, MAX_HF_CHARS, MAX_IMAGE_CHARS, MAX_INDENT, PAGE_HUES, PageModel, SPACINGS, STYLE_NAMES, alignOf, fontStack, hfOf, hrefFromInput,
+  paperOf, safeHref, schema, setupOf, spacingOf, stylesOf,
+  type Align, type HeaderFooter, type PageSetup, type Spacing, type StyleName, type TextStyle,
 } from "./pagemodel";
+import { ImageView, TableView } from "./pageviews";
+import { IMAGE_TYPES, loadImage } from "./imageload";
+import { openUrl } from "./native";
+import { safeImageUrl } from "./sanitize";
 import { divider, grow, icon, toolButton, type ToolButton } from "./toolbar";
-import { showMenu, showPopover } from "./ui";
+import { formDialog, showMenu, showPopover, toast, type MenuItem } from "./ui";
 import { el } from "./util";
 import { keys } from "./platform";
 import { ZOOMS } from "./grid";
@@ -46,6 +57,12 @@ function setAlign(align: Align): Command {
     state.doc.nodesBetween(from, to, (node, pos) => {
       if (node.type === N.paragraph || node.type === N.heading) {
         if (alignOf(node.attrs) !== align) tr.setNodeMarkup(pos, undefined, { ...node.attrs, align });
+        return false;
+      }
+      if (node.type === N.image) {
+        // Pictures go left, centre or right (justified is centred).
+        const a = align === "justify" ? "center" : align;
+        if (node.attrs.align !== a) tr.setNodeMarkup(pos, undefined, { ...node.attrs, align: a });
         return false;
       }
       return true;
@@ -74,11 +91,66 @@ function setSpacing(spacing: Spacing): Command {
   };
 }
 
+/** Set some paragraph attributes (indent, space before or after) on every paragraph in the selection. */
+function setParaAttrs(change: Attrs): Command {
+  return (state, dispatch) => {
+    const { from, to } = state.selection;
+    const tr = state.tr;
+    state.doc.nodesBetween(from, to, (node, pos) => {
+      if (node.type === N.paragraph) {
+        if (Object.keys(change).some((k) => node.attrs[k] !== change[k])) tr.setNodeMarkup(pos, undefined, { ...node.attrs, ...change });
+        return false;
+      }
+      return true;
+    });
+    if (!tr.docChanged) return false;
+    dispatch?.(tr.scrollIntoView());
+    return true;
+  };
+}
+
+/** Indent (or outdent) every paragraph in the selection by a step (half an inch). */
+function indentBy(dir: 1 | -1): Command {
+  return (state, dispatch) => {
+    const { from, to } = state.selection;
+    const tr = state.tr;
+    state.doc.nodesBetween(from, to, (node, pos) => {
+      if (node.type === N.paragraph) {
+        const v = Math.max(0, Math.min(MAX_INDENT, (node.attrs.indent as number) + dir));
+        if (v !== node.attrs.indent) tr.setNodeMarkup(pos, undefined, { ...node.attrs, indent: v });
+        return false;
+      }
+      return !LISTS.has(node.type) && node.type !== N.table;
+    });
+    if (!tr.docChanged) return false;
+    dispatch?.(tr.scrollIntoView());
+    return true;
+  };
+}
+
+/** The paragraph the cursor is in, if it's a plain paragraph (not in a list or table). */
+function plainPara(state: EditorState): PMNode | null {
+  const p = state.selection.$from.parent;
+  return p.type === N.paragraph && !listAt(state) && !isInTable(state) ? p : null;
+}
+
 /** Enter at the end of a line starts a paragraph that keeps the line's
- *  alignment and spacing (ProseMirror's own Enter starts a plain one). */
+ *  alignment, spacing and indent (ProseMirror's own Enter starts a plain one). */
 const splitKeep: Command = splitBlockAs((node, atEnd) => atEnd
-  ? { type: N.paragraph, attrs: { align: alignOf(node.attrs), spacing: node.type === N.paragraph ? spacingOf(node.attrs) : DEFAULT_SPACING } }
+  ? { type: N.paragraph, attrs: node.type === N.paragraph
+    ? { align: alignOf(node.attrs), spacing: spacingOf(node.attrs), indent: node.attrs.indent, before: node.attrs.before, after: node.attrs.after }
+    : { align: alignOf(node.attrs), spacing: DEFAULT_SPACING } }
   : null);
+
+/** Enter with everything selected (Ctrl+A): the page is emptied to two blank lines, the cursor on the second. */
+const enterOverAll: Command = (state, dispatch) => {
+  if (!(state.selection instanceof AllSelection)) return false;
+  if (dispatch) {
+    const tr = state.tr.replaceWith(0, state.doc.content.size, [N.paragraph.create(), N.paragraph.create()]);
+    dispatch(tr.setSelection(TextSelection.create(tr.doc, tr.doc.content.size - 1)).scrollIntoView());
+  }
+  return true;
+};
 
 /** A heading of this level (0 = title), keeping the block's alignment; or back to normal text. */
 function setStyle(level: number | null): Command {
@@ -262,10 +334,146 @@ function toggleList(type: NodeType): Command {
   };
 }
 
+/**
+ * Put a block (a divider, page break, picture or table) in at the cursor,
+ * splitting the paragraph if the cursor is in the middle of one, with a
+ * paragraph after it to carry on typing in. Returns where the block went.
+ */
+function insertBlock(state: EditorState, node: PMNode): Transaction | null {
+  // A page break or table can't go in a table: they go after it.
+  let tr = state.tr;
+  if (isInTable(state) && (node.type === N.page_break || node.type === N.table)) {
+    const $f = state.selection.$from;
+    let d = $f.depth;
+    while (d > 0 && $f.node(d).type !== N.table) d--;
+    if (!d) return null;
+    const after = $f.after(d);
+    tr = tr.insert(after, node);
+    const end = after + node.nodeSize;
+    if (!tr.doc.resolve(end).nodeAfter?.isTextblock) tr.insert(end, N.paragraph.create());
+    return tr.setSelection(TextSelection.create(tr.doc, end + 1));
+  }
+  tr.replaceSelectionWith(node);
+  const end = tr.selection.to;
+  const $e = tr.doc.resolve(end);
+  if (!$e.parent.inlineContent) {
+    if (!$e.nodeAfter?.isTextblock) tr.insert(end, N.paragraph.create());
+    tr.setSelection(TextSelection.create(tr.doc, end + 1));
+  }
+  return tr;
+}
+
 const insertRule: Command = (state, dispatch) => {
-  dispatch?.(state.tr.replaceSelectionWith(N.horizontal_rule.create()).scrollIntoView());
+  const tr = insertBlock(state, N.horizontal_rule.create());
+  if (!tr) return false;
+  dispatch?.(tr.scrollIntoView());
   return true;
 };
+
+/** Everything after the cursor starts on a new page (Ctrl+Enter, as in Docs and Word). */
+const insertPageBreak: Command = (state, dispatch) => {
+  const tr = insertBlock(state, N.page_break.create());
+  if (!tr) return false;
+  dispatch?.(tr.scrollIntoView());
+  return true;
+};
+
+/** A table of this size, with the cursor in its first cell. */
+function insertTable(rows: number, cols: number): Command {
+  return (state, dispatch) => {
+    const cell = () => N.table_cell.create(null, N.paragraph.create());
+    const table = N.table.create(null, Array.from({ length: rows }, () => N.table_row.create(null, Array.from({ length: cols }, cell))));
+    const tr = insertBlock(state, table);
+    if (!tr) return false;
+    let at = -1;
+    tr.doc.descendants((n, pos) => { if (at < 0 && n === table) at = pos; return at < 0; });
+    if (at >= 0) tr.setSelection(TextSelection.create(tr.doc, at + 4));
+    dispatch?.(tr.scrollIntoView());
+    return true;
+  };
+}
+
+/** Tab: the next cell (a new row after the last); in a list, a level in; otherwise the paragraph's indent. */
+function tabKey(dir: 1 | -1): Command {
+  return (state, dispatch) => {
+    if (isInTable(state)) {
+      if (goToNextCell(dir)(state, dispatch)) return true;
+      if (dir > 0 && dispatch) {
+        // In the last cell: a new row, and into its first cell.
+        let added: Transaction | null = null;
+        addRowAfter(state, (t) => { added = t; });
+        if (added) {
+          const next = state.apply(added as Transaction);
+          let moved: Transaction | null = null;
+          goToNextCell(1)(next, (t) => { moved = t; });
+          const tr = added as Transaction;
+          if (moved) for (const step of (moved as Transaction).steps) tr.step(step);
+          if (moved) tr.setSelection(TextSelection.create(tr.doc, (moved as Transaction).selection.from, (moved as Transaction).selection.to));
+          dispatch(tr.scrollIntoView());
+        }
+      }
+      return true; // never Tab out of the page
+    }
+    if (listAt(state)) { (dir > 0 ? sinkItem : liftItem)(state, dispatch); return true; }
+    indentBy(dir)(state, dispatch);
+    return true;
+  };
+}
+
+/* ------------------------------ links ------------------------------ */
+
+/** The link around the cursor (or the start of the selection): where it runs, and to. */
+function linkAt(state: EditorState): { from: number; to: number; href: string } | null {
+  const { $from } = state.selection;
+  if (!$from.parent.inlineContent) return null;
+  const mark = M.link.isInSet($from.nodeAfter?.marks ?? []) ?? M.link.isInSet($from.nodeBefore?.marks ?? []);
+  if (!mark) return null;
+  const start = $from.start(), at = $from.parentOffset;
+  let run: { a: number; b: number } | null = null, hit: { a: number; b: number } | null = null;
+  $from.parent.forEach((child, off) => {
+    if (hit) return;
+    if (mark.isInSet(child.marks)) {
+      run = run && run.b === off ? { a: run.a, b: off + child.nodeSize } : { a: off, b: off + child.nodeSize };
+      if (run.a <= at && at <= run.b) hit = run;
+    } else run = null;
+  });
+  if (!hit) return null;
+  const h = hit as { a: number; b: number };
+  return { from: start + h.a, to: start + h.b, href: mark.attrs.href as string };
+}
+
+/** Link the selection (or the link the cursor is in) to this address; null takes the link off. With
+ *  `text`, the linked text becomes that (or is put in at the cursor, if nothing is selected). */
+function setLink(href: string | null, text?: string): Command {
+  return (state, dispatch) => {
+    let { from, to } = state.selection;
+    const cur = linkAt(state);
+    if (from === to && cur) ({ from, to } = cur);
+    const tr = state.tr;
+    if (text !== undefined && text !== state.doc.textBetween(from, to)) {
+      if (!text) return false;
+      const marks: readonly Mark[] = M.link.removeFromSet(state.doc.resolve(from).marksAcross(state.doc.resolve(to)) ?? state.selection.$from.marks());
+      tr.replaceWith(from, to, schema.text(text, marks));
+      to = from + text.length;
+    }
+    if (from === to) return false;
+    tr.removeMark(from, to, M.link);
+    if (href) tr.addMark(from, to, M.link.create({ href }));
+    tr.setSelection(TextSelection.create(tr.doc, to));
+    dispatch?.(tr.scrollIntoView());
+    return true;
+  };
+}
+
+/** Typing a space after a web address links it (as in Docs and Pages). */
+const autoLink = new InputRule(/(^|[\s(\[])((?:https?:\/\/|www\.)[^\s]+?)([.,;:!?)\]'"]*)\s$/, (state, m, start, end) => {
+  const url = m[2];
+  const href = hrefFromInput(url);
+  if (!href) return null;
+  const from = start + m[1].length, to = from + url.length;
+  if (state.doc.rangeHasMark(from, to, M.link)) return null;
+  return state.tr.addMark(from, to, M.link.create({ href })).insertText(" ", end);
+});
 
 const lineBreak: Command = chainCommands(exitCode, (state, dispatch) => {
   dispatch?.(state.tr.replaceSelectionWith(N.hard_break.create()).scrollIntoView());
@@ -338,10 +546,10 @@ const shortcuts = keymap({
   "Mod-Shift-7": toggleList(N.ordered_list),
   "Mod-Shift-8": toggleList(N.bullet_list),
   "Mod-Shift-9": toggleList(N.check_list),
-  "Mod-Enter": chainCommands(toggleChecked, lineBreak),
-  "Enter": chainCommands(splitItem, createParagraphNear, liftEmptyBlock, splitKeep),
-  "Tab": sinkItem,
-  "Shift-Tab": liftItem,
+  "Mod-Enter": chainCommands(toggleChecked, insertPageBreak),
+  "Enter": chainCommands(enterOverAll, splitItem, createParagraphNear, liftEmptyBlock, splitKeep),
+  "Tab": tabKey(1),
+  "Shift-Tab": tabKey(-1),
   "Shift-Enter": lineBreak,
 });
 
@@ -349,7 +557,7 @@ const shortcuts = keymap({
 // one, "[] " a checklist, "> " a quote, "# " to "### " headings; quotes turn curly.
 const typing = inputRules({
   rules: [
-    ...smartQuotes, ellipsis, emDash,
+    ...smartQuotes, ellipsis, emDash, autoLink,
     wrappingInputRule(/^\s*\[([ xX]?)\]\s$/, N.check_list),
     wrappingInputRule(/^\s*([-+*•])\s$/, N.bullet_list),
     wrappingInputRule(/^(\d+)\.\s$/, N.ordered_list, (m) => ({ order: Math.min(1e6, +m[1]) }), (m, node) => node.childCount + node.attrs.order === +m[1]),
@@ -402,13 +610,20 @@ const pagesPlugin = new Plugin<DecorationSet>({
 /** The desk between two sheets, in CSS pixels at 100%. */
 const PAGE_GAP = 20;
 
-function gapWidget(h: number): HTMLElement {
+/** A spacer's height: `units` (the rest of the sheet and both margins, in CSS pixels at 100%) and the
+ *  desk between the sheets, at the page's zoom. Printing sets --pz to 1 and --gapk to 0 (no desk). */
+const gapHeight = (units: number) => `max(0px, calc((${units.toFixed(2)} + ${PAGE_GAP} * var(--gapk, 1)) * var(--pz) * 1px))`;
+
+function gapWidget(units: number): HTMLElement {
   const d = document.createElement("span");
   d.className = "page-gap";
-  d.style.height = `${h}px`;
+  d.style.height = gapHeight(units);
   d.contentEditable = "false";
   return d;
 }
+
+/** A page break the layout found: a spacer before `pos`, or (with `rowEnd`) a table row carried onto the next sheet. */
+interface Break { pos: number; rowEnd?: number; units: number }
 
 /** The lines of a block of text, top to bottom (client coordinates). */
 function lineBoxes(dom: HTMLElement, skip: (r: DOMRect) => boolean) {
@@ -431,8 +646,21 @@ function blockAnchor(doc: PMNode, pos: number): number {
   return $p.pos;
 }
 
+/** A page never ends in a table, picture or page break: there's always a paragraph after, to type in. */
+const trailing = new Plugin({
+  appendTransaction: (trs, _old, state) => {
+    if (!trs.some((t) => t.docChanged)) return null;
+    const last = state.doc.lastChild;
+    return last && (last.type === N.table || last.type === N.image || last.type === N.page_break)
+      ? state.tr.insert(state.doc.content.size, N.paragraph.create()) : null;
+  },
+});
+
 function plugins() {
-  return [typing, shortcuts, keymap(baseKeymap), history(), dropCursor({ color: "var(--accent)", width: 2 }), findPlugin, pagesPlugin];
+  return [
+    tableEditing(), typing, shortcuts, keymap(baseKeymap), history(), dropCursor({ color: "var(--accent)", width: 2 }), gapCursor(),
+    findPlugin, pagesPlugin, trailing,
+  ];
 }
 
 /** A page's editor state, made the first time it's shown (plugins can't be in the file format's model). */
@@ -475,6 +703,12 @@ export class PageEditor {
   private outline: HTMLElement;
   private tools: Record<string, ToolButton> = {};
   private seps: HTMLElement;
+  /** The headers, footers and page numbers. */
+  private marks: HTMLElement;
+  private marksKey = "";
+  /** The small card under a link the cursor is in (open, edit, remove). */
+  private card: HTMLElement;
+  private cardFor = "";
   /** How many sheets the page fills (1 when pageless). */
   pages = 1;
   private pageTimer = 0;
@@ -489,16 +723,43 @@ export class PageEditor {
 
   constructor(host: HTMLElement, private hooks: PageHooks) {
     this.seps = el("div", { class: "page-seps", "aria-hidden": "true" });
-    this.paper = el("div", { class: "paper" }, this.seps);
+    this.marks = el("div", { class: "page-marks", "aria-hidden": "true" });
+    this.card = el("div", { class: "link-card", hidden: "" });
+    this.card.addEventListener("mousedown", (e) => e.preventDefault()); // keep the cursor in the text
+    this.paper = el("div", { class: "paper" }, this.seps, this.marks, this.card);
     this.outline = el("nav", { class: "page-outline", "aria-label": "Outline", hidden: "" });
     this.root = el("div", { id: "page-view", hidden: "" }, this.paper);
     host.append(this.root, this.outline);
     this.view = new EditorView(this.paper, {
       state: EditorState.create({ schema }),
       attributes: { class: "page-text", spellcheck: "true", "aria-label": "Page" },
-      nodeViews: { check_item: (node, view, getPos) => new CheckItemView(node, view, getPos) },
+      nodeViews: {
+        check_item: (node, view, getPos) => new CheckItemView(node, view, getPos),
+        image: (node, view, getPos) => new ImageView(node, view, getPos, () => this.paginateSoon()),
+        table: (node, view, getPos) => new TableView(node, view, getPos, () => this.zoom),
+      },
       dispatchTransaction: (tr) => this.apply(tr),
+      handleKeyDown: (_v, e) => {
+        if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); this.linkDialog(); return true; }
+        return false;
+      },
+      // Ctrl+click (Cmd+click on a Mac) opens a link, as in Docs and Word.
+      handleClick: (_v, _pos, e) => {
+        if (!(e.metaKey || e.ctrlKey)) return false;
+        const a = (e.target as HTMLElement).closest?.("a[href]");
+        const href = a && safeHref(a.getAttribute("href"));
+        if (!href) return false;
+        this.open(href);
+        return true;
+      },
+      handlePaste: (_v, e) => this.paste(e),
+      handleDrop: (_v, e, _slice, moved) => !moved && this.drop(e as DragEvent),
     });
+    // A link is never followed by clicking it in the text (only Ctrl+click or the link card opens it).
+    this.view.dom.addEventListener("click", (e) => { if ((e.target as HTMLElement).closest("a")) e.preventDefault(); }, true);
+    this.view.dom.addEventListener("contextmenu", (e) => this.contextMenu(e));
+    this.view.dom.addEventListener("focus", () => this.placeCard());
+    this.view.dom.addEventListener("blur", () => this.placeCard());
     this.find = new PageFind(() => (this.showing ? this.view : null));
     const z = Number(localStorage.getItem("bento.pageZoom"));
     this.setZoom(z > 0 ? z : DEFAULT_ZOOM, false);
@@ -518,7 +779,26 @@ export class PageEditor {
       this.view.dispatch(this.view.state.tr.setSelection(sel));
       this.dragSelect(e, true); // and dragging from there selects
     });
-    this.view.dom.addEventListener("mousedown", (e) => { if (e.button === 0 && e.detail === 1 && !e.shiftKey) this.dragSelect(e, false); });
+    // Pressing in the blank space beside or below the text (past the end of
+    // a short line, a centred line's sides, under the last paragraph) works
+    // as on the margins: the cursor goes to the nearest place, and a drag
+    // from there selects. The browser itself won't start a selection there.
+    this.view.dom.addEventListener("mousedown", (e) => {
+      if (e.button !== 0 || e.detail !== 1) return;
+      if (this.blankAt(e)) {
+        e.preventDefault();
+        e.stopImmediatePropagation(); // ProseMirror's own handling would undo this on mouseup
+        const hit = this.view.posAtCoords({ left: e.clientX, top: e.clientY });
+        const st = this.view.state;
+        const $p = hit ? st.doc.resolve(hit.pos) : null;
+        const at = $p ? Selection.near($p) : Selection.atEnd(st.doc);
+        this.view.focus();
+        this.view.dispatch(st.tr.setSelection(e.shiftKey ? TextSelection.between(st.selection.$anchor, at.$head) : at));
+        this.dragSelect(e, true);
+        return;
+      }
+      if (!e.shiftKey) this.dragSelect(e, false);
+    }, true);
     // Ctrl + wheel (or a trackpad pinch) zooms the page. Passive, so scrolling
     // stays with the system (a listener that can cancel a scroll makes WebKit
     // scroll on the main thread, and the bounce at the top and bottom sticks).
@@ -531,6 +811,25 @@ export class PageEditor {
     this.root.addEventListener("scroll", () => { if (!marking) marking = requestAnimationFrame(() => { marking = 0; this.markOutline(); }); }, { passive: true });
     new ResizeObserver(() => { this.placeOutline(); this.paginateSoon(); }).observe(this.root);
     void document.fonts?.ready.then(() => this.paginateSoon());
+  }
+
+  /** Whether a press in the text is on blank space (no text there, and not a picture, table or tick box). */
+  private blankAt(e: MouseEvent): boolean {
+    const t = e.target as HTMLElement;
+    if (t.closest(".page-img, .tick, table, a")) return false;
+    const hit = this.view.posAtCoords({ left: e.clientX, top: e.clientY });
+    if (!hit) return true;
+    const sel = this.view.state.selection;
+    if (!sel.empty && hit.pos >= sel.from && hit.pos <= sel.to) return false; // dragging the selection itself
+    const $p = this.view.state.doc.resolve(hit.pos);
+    if (!$p.parent.inlineContent) return false;
+    const dom = this.view.nodeDOM($p.before());
+    if (!(dom instanceof HTMLElement)) return false;
+    // On the text itself (any of its line boxes), the browser has it.
+    const range = document.createRange();
+    range.selectNodeContents(dom);
+    const x = e.clientX, y = e.clientY;
+    return ![...range.getClientRects()].some((r) => r.width > 0 && x >= r.left - 2 && x <= r.right + 2 && y >= r.top - 1 && y <= r.bottom + 1);
   }
 
   /**
@@ -603,6 +902,7 @@ export class PageEditor {
     if (!this.frame) this.frame = requestAnimationFrame(() => {
       this.frame = 0;
       this.refresh();
+      this.placeCard();
       this.markOutline();
       this.hooks.onUpdate();
     });
@@ -670,6 +970,245 @@ export class PageEditor {
   private theme(): Theme {
     const t = (this.root.closest("[data-theme]") as HTMLElement | null)?.dataset.theme;
     return t === "dark" || t === "dusk" ? t : "light";
+  }
+
+  /* ------------------------------ links ------------------------------ */
+
+  private open(href: string) {
+    openUrl(href).catch((e) => toast(`Couldn't open the link: ${e instanceof Error ? e.message : String(e)}`, true));
+  }
+
+  /** Add or change the link at the cursor (Ctrl+K): its text, and where it goes. */
+  linkDialog() {
+    if (!this.showing) return;
+    const state = this.view.state;
+    const cur = linkAt(state);
+    const { from, to, empty } = state.selection;
+    const range = empty && cur ? cur : { from, to };
+    const oneLine = state.doc.resolve(range.from).sameParent(state.doc.resolve(range.to));
+    const text0 = state.doc.textBetween(range.from, range.to, " ");
+    const textIn = el("input", { class: "field", type: "text", value: text0, placeholder: "Text to show", spellcheck: "false" }) as HTMLInputElement;
+    const urlIn = el("input", { class: "field", type: "text", value: cur?.href.replace(/^mailto:/, "") ?? "", placeholder: "Web address or email", spellcheck: "false", autocapitalize: "off", autocorrect: "off" }) as HTMLInputElement;
+    const row = (label: string, input: HTMLElement) => el("label", { class: "row" }, el("span", { text: label }), input);
+    const body = el("div", { class: "page-form" }, ...(oneLine ? [row("Text", textIn)] : []), row("Link", urlIn));
+    urlIn.addEventListener("input", () => urlIn.classList.remove("bad"));
+    formDialog(cur ? "Edit link" : "Add link", body, "Apply", () => {
+      const href = hrefFromInput(urlIn.value);
+      if (!href) { urlIn.classList.add("bad"); urlIn.focus(); return false; }
+      const text = oneLine ? (textIn.value.trim() ? textIn.value : (text0 || urlIn.value.trim())) : undefined;
+      if (range.from === range.to && !text) { urlIn.focus(); return false; }
+      this.run(setLink(href, text));
+      return true;
+    }, () => this.view.focus());
+    (text0 || !oneLine ? urlIn : textIn).focus();
+  }
+
+  /** The link card: under a link the cursor is in, while the page has the focus. */
+  private placeCard() {
+    const state = this.view.state;
+    const link = this.showing && this.view.hasFocus() && state.selection instanceof TextSelection ? linkAt(state) : null;
+    if (!link) { if (!this.card.hidden) { this.card.hidden = true; this.cardFor = ""; } return; }
+    const key = `${link.from}:${link.href}`;
+    if (key !== this.cardFor) {
+      this.cardFor = key;
+      const shown = link.href.replace(/^mailto:/, "").replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "");
+      const go = el("button", { class: "go", title: link.href }, el("span", { text: shown }));
+      go.addEventListener("click", () => this.open(link.href));
+      const edit = el("button", { text: "Edit", title: keys("Edit link (Ctrl+K)") });
+      edit.addEventListener("click", () => this.linkDialog());
+      const remove = el("button", { text: "Remove", title: "Remove link" });
+      remove.addEventListener("click", () => this.run(setLink(null)));
+      this.card.replaceChildren(go, edit, remove);
+    }
+    const at = this.view.coordsAtPos(link.from), box = this.paper.getBoundingClientRect();
+    this.card.hidden = false;
+    const w = this.card.offsetWidth;
+    this.card.style.left = `${Math.max(4, Math.min(at.left - box.left, this.paper.clientWidth - w - 4))}px`;
+    this.card.style.top = `${at.bottom - box.top + 6}px`;
+  }
+
+  /* ------------------------------ pictures ------------------------------ */
+
+  /** Put pictures in at the cursor (from the Insert menu, a paste or a drop). */
+  async insertImages(files: Blob[]) {
+    if (!this.showing) return;
+    for (const f of files) {
+      let img: { url: string };
+      try { img = await loadImage(f); } catch { toast("That picture couldn't be opened", true); continue; }
+      if (!safeImageUrl(img.url) || img.url.length > MAX_IMAGE_CHARS) { toast("That picture can't go in a document", true); continue; }
+      const tr = insertBlock(this.view.state, N.image.create({ src: img.url, alt: "", width: null, align: "center" }));
+      if (tr) this.view.dispatch(tr.scrollIntoView());
+    }
+    this.view.focus();
+  }
+
+  private pickImages() {
+    const input = el("input", { type: "file", accept: IMAGE_TYPES, multiple: "" }) as HTMLInputElement;
+    input.addEventListener("change", () => { if (input.files?.length) void this.insertImages([...input.files]); });
+    input.click();
+  }
+
+  /** Pasting: pictures go in as pictures; a web address pasted over some text links it. */
+  private paste(e: ClipboardEvent): boolean {
+    const cd = e.clipboardData;
+    if (!cd) return false;
+    const files = [...cd.files].filter((f) => f.type.startsWith("image/"));
+    if (files.length && !/<img[^>]+src="data:image\//i.test(cd.getData("text/html"))) { void this.insertImages(files); return true; }
+    const text = cd.getData("text/plain").trim();
+    if (!this.view.state.selection.empty && /^\S+$/.test(text) && /^(https?:\/\/|mailto:|www\.)/i.test(text)) {
+      const href = hrefFromInput(text);
+      if (href) { this.run(setLink(href)); return true; }
+    }
+    return false;
+  }
+
+  /** Pictures dragged in from outside (in a browser; in the app, a drop goes through App). */
+  private drop(e: DragEvent): boolean {
+    const files = [...(e.dataTransfer?.files ?? [])].filter((f) => f.type.startsWith("image/"));
+    if (!files.length) return false;
+    e.preventDefault();
+    const hit = this.view.posAtCoords({ left: e.clientX, top: e.clientY });
+    if (hit) this.view.dispatch(this.view.state.tr.setSelection(Selection.near(this.view.state.doc.resolve(hit.pos))));
+    void this.insertImages(files);
+    return true;
+  }
+
+  /** A picture's description, read out by screen readers and kept when copied. */
+  private altDialog(pos: number) {
+    const node = this.view.state.doc.nodeAt(pos);
+    if (!node || node.type !== N.image) return;
+    const input = el("input", { class: "field", type: "text", value: node.attrs.alt, placeholder: "What the picture shows", maxlength: "1000" }) as HTMLInputElement;
+    formDialog("Picture description", el("div", { class: "page-form" }, el("label", { class: "row" }, el("span", { text: "Description" }), input)), "Apply", () => {
+      const cur = this.view.state.doc.nodeAt(pos);
+      if (cur?.type === N.image) this.view.dispatch(this.view.state.tr.setNodeMarkup(pos, undefined, { ...cur.attrs, alt: input.value.slice(0, 1000) }));
+      return true;
+    }, () => this.view.focus());
+    input.select();
+  }
+
+  /* ------------------------------ menus ------------------------------ */
+
+  /** Right-click: table, picture and link commands (elsewhere, the system's menu, for spelling). */
+  private contextMenu(e: MouseEvent) {
+    const target = e.target as HTMLElement;
+    const hit = this.view.posAtCoords({ left: e.clientX, top: e.clientY });
+    const img = target.closest(".page-img");
+    const items: MenuItem[] = [];
+    if (img) {
+      const pos = this.view.posAtDOM(img, 0);
+      const node = this.view.state.doc.nodeAt(pos);
+      if (!node || node.type !== N.image) return;
+      this.view.dispatch(this.view.state.tr.setSelection(NodeSelection.create(this.view.state.doc, pos)));
+      const set = (change: Attrs) => () => { const cur = this.view.state.doc.nodeAt(pos); if (cur) this.view.dispatch(this.view.state.tr.setNodeMarkup(pos, undefined, { ...cur.attrs, ...change })); this.view.focus(); };
+      items.push(
+        { label: "Original size", checked: node.attrs.width === null, action: set({ width: null }) },
+        { label: "Full width", checked: node.attrs.width === 1, action: set({ width: 1 }) },
+        "sep",
+        { label: "Align left", checked: node.attrs.align === "left", action: set({ align: "left" }) },
+        { label: "Centre", checked: node.attrs.align === "center", action: set({ align: "center" }) },
+        { label: "Align right", checked: node.attrs.align === "right", action: set({ align: "right" }) },
+        "sep",
+        { label: "Description…", action: () => this.altDialog(pos) },
+        { label: "Delete picture", action: () => { this.view.dispatch(this.view.state.tr.delete(pos, pos + node.nodeSize)); this.view.focus(); } },
+      );
+    } else if (hit && this.cellAt(hit.pos)) {
+      // Right-clicking a cell outside the selected ones moves the cursor there first.
+      const st = this.view.state;
+      const inSel = st.selection instanceof CellSelection
+        ? (() => { let yes = false; st.selection.forEachCell((_c, p) => { if (p < hit.pos && hit.pos < p + _c.nodeSize) yes = true; }); return yes; })()
+        : st.selection.from <= hit.pos && hit.pos <= st.selection.to;
+      if (!inSel) this.view.dispatch(st.tr.setSelection(TextSelection.near(st.doc.resolve(hit.pos))));
+      const s = this.view.state;
+      const c = (cmd: Command) => ({ disabled: !cmd(s), action: () => this.run(cmd) });
+      items.push(
+        { label: "Insert row above", ...c(addRowBefore) },
+        { label: "Insert row below", ...c(addRowAfter) },
+        { label: "Insert column left", ...c(addColumnBefore) },
+        { label: "Insert column right", ...c(addColumnAfter) },
+        "sep",
+        { label: "Merge cells", ...c(mergeCells) },
+        { label: "Split cell", ...c(splitCell) },
+        { label: "Header row", checked: this.headerRow(), ...c(toggleHeaderRow) },
+        "sep",
+        { label: "Delete row", ...c(deleteRow) },
+        { label: "Delete column", ...c(deleteColumn) },
+        { label: "Delete table", ...c(deleteTable) },
+      );
+    }
+    const link = target.closest("a[href]");
+    const href = link && safeHref(link.getAttribute("href"));
+    if (href) {
+      if (hit && !items.length) this.view.dispatch(this.view.state.tr.setSelection(TextSelection.create(this.view.state.doc, hit.pos)));
+      if (items.length) items.push("sep");
+      items.push(
+        { label: "Open link", action: () => this.open(href) },
+        { label: "Edit link…", key: keys("Ctrl+K"), action: () => this.linkDialog() },
+        { label: "Copy link", action: () => { void navigator.clipboard?.writeText(href.replace(/^mailto:/, "")); } },
+        { label: "Remove link", action: () => this.run(setLink(null)) },
+      );
+    }
+    if (!items.length) return;
+    e.preventDefault();
+    showMenu(items, e.clientX, e.clientY);
+  }
+
+  /** The table cell a position is in, if any. */
+  private cellAt(pos: number): boolean {
+    const $p = this.view.state.doc.resolve(pos);
+    for (let d = $p.depth; d > 0; d--) { const t = $p.node(d).type; if (t === N.table_cell || t === N.table_header) return true; }
+    return false;
+  }
+
+  /** Whether the table the cursor is in has a header row. */
+  private headerRow(): boolean {
+    const { $from } = this.view.state.selection;
+    for (let d = $from.depth; d > 0; d--) {
+      if ($from.node(d).type === N.table) { let all = true; $from.node(d).firstChild?.forEach((c) => { if (c.type !== N.table_header) all = false; }); return all; }
+    }
+    return false;
+  }
+
+  /** The Insert menu: picture, table, link, page break, divider. */
+  private insertMenu(b: HTMLElement) {
+    const r = b.getBoundingClientRect();
+    const inTable = isInTable(this.view.state);
+    b.classList.add("open");
+    showMenu([
+      { label: "Picture…", action: () => this.pickImages() },
+      { label: "Table", disabled: inTable, children: [[2, 2], [3, 3], [4, 4], [3, 5], [5, 3], [6, 4], [8, 6]].map(([rows, cols]) => ({
+        label: `${cols} × ${rows}`, action: () => this.run(insertTable(rows, cols)),
+      })) },
+      { label: "Link…", key: keys("Ctrl+K"), action: () => this.linkDialog() },
+      "sep",
+      { label: "Page break", key: keys("Ctrl+Enter"), action: () => this.run(insertPageBreak) },
+      { label: "Divider", action: () => this.run(insertRule) },
+    ], r.left, r.bottom + 4, () => b.classList.remove("open"));
+  }
+
+  /** The header and footer: a line of text at the top and foot of every page, and page numbers. */
+  hfDialog() {
+    if (!this.showing) return;
+    const hf = hfOf(this.view.state.doc);
+    const text = (v: string, ph: string) => el("input", { class: "field", type: "text", value: v, placeholder: ph, maxlength: String(MAX_HF_CHARS) }) as HTMLInputElement;
+    const head = text(hf.header, "None"), foot = text(hf.footer, "None");
+    const nums = el("select", { class: "field" }) as HTMLSelectElement;
+    for (const [v, label] of [["none", "None"], ["header-right", "Top right"], ["footer-center", "Bottom centre"], ["footer-right", "Bottom right"]] as const) {
+      nums.append(el("option", { value: v, text: label, ...(hf.numbers === v ? { selected: "" } : {}) }));
+    }
+    const skip = el("input", { type: "checkbox", ...(hf.skipFirst ? { checked: "" } : {}) }) as HTMLInputElement;
+    const row = (label: string, input: HTMLElement) => el("label", { class: "row" }, el("span", { text: label }), input);
+    const body = el("div", { class: "page-form" },
+      row("Header", head), row("Footer", foot), row("Page numbers", nums),
+      el("label", { class: "check" }, skip, el("span", { text: "Not on the first page" })));
+    formDialog("Header and footer", body, "Apply", () => {
+      const next: HeaderFooter = {
+        header: head.value.replace(/[\r\n]+/g, " ").slice(0, MAX_HF_CHARS), footer: foot.value.replace(/[\r\n]+/g, " ").slice(0, MAX_HF_CHARS),
+        numbers: nums.value as HeaderFooter["numbers"], skipFirst: skip.checked,
+      };
+      if (JSON.stringify(next) !== JSON.stringify(hf)) this.run((state, dispatch) => { dispatch?.(state.tr.setDocAttribute("hf", next)); return true; });
+      return true;
+    }, () => this.view.focus());
+    head.focus();
   }
 
   /* ------------------------------ outline ------------------------------ */
@@ -740,41 +1279,87 @@ export class PageEditor {
    * back out), so one pass is enough: a line that runs past a sheet's end
    * gets a spacer before it, as tall as the rest of the sheet, both margins
    * and the gap. A paragraph splits between lines; a heading moves with the
-   * paragraph after it; a single line taller than a sheet is left to run on.
+   * paragraph after it; a table splits between rows; a page break starts a
+   * new sheet; a single line taller than a sheet is left to run on.
+   * `z` is the zoom to measure at (1 when getting ready to print).
    */
-  private paginate() {
+  private paginate(z = this.zoom) {
     if (!this.showing) return;
     const state = this.view.state;
     const setup = setupOf(state.doc);
     const { h, m } = paperOf(setup);
-    const z = this.zoom, margin = m * z, gap = PAGE_GAP * z, content = (h - 2 * m) * z;
-    const breaks: { pos: number; h: number }[] = [];
+    // A sheet's text area; text has to fit a pixel inside it, so rounding
+    // can never push a line onto the next sheet when printing.
+    const full = (h - 2 * m) * z, slack = z;
+    const breaks: Break[] = [];
+    let sheets = 1;
     // The paper's width and margins first: they decide where the lines wrap.
     this.layoutPaper(setup, this.pages);
     if (!setup.pageless) {
       const top0 = this.view.dom.getBoundingClientRect().top;
       const gaps = [...this.view.dom.querySelectorAll<HTMLElement>(".page-gap")].map((g) => { const r = g.getBoundingClientRect(); return { top: r.top - top0, h: r.height }; });
+      // Rows carried onto the next sheet: their gap is padding at the top of their cells.
+      for (const row of this.view.dom.querySelectorAll<HTMLElement>("tr.row-gap")) {
+        gaps.push({ top: row.getBoundingClientRect().top - top0, h: (Number(row.dataset.gap) + PAGE_GAP) * z });
+      }
       const nat = (y: number) => { let less = 0; for (const g of gaps) if (g.top + g.h <= y + 0.5) less += g.h; return y - less; };
       const isGap = (r: DOMRect) => gaps.some((g) => Math.abs(r.top - top0 - g.top) < 1 && Math.abs(r.height - g.h) < 1);
-      let end = content, start = 0;
+      let start = 0;
+      const end = () => start + full - slack;
+      // Past a picture or row taller than a sheet, which runs on over the
+      // next one(s): catch up to the sheet this point is on.
+      const sheet = (h + PAGE_GAP) * z;
+      const catchUp = (y: number) => { while (y >= start + sheet) { start += sheet; sheets++; } };
       let heading: { pos: number; top: number } | null = null;
-      const breakAt = (pos: number, top: number) => { breaks.push({ pos, h: end - top + 2 * margin + gap }); start = top; end = top + content; };
-      state.doc.descendants((node, pos) => {
-        if (!node.isTextblock && !node.isAtom) return true;
+      let force = false;
+      const breakAt = (pos: number, top: number, rowEnd?: number) => {
+        breaks.push({ pos, rowEnd, units: (start + full - top) / z + 2 * m });
+        start = top;
+        sheets++;
+      };
+      const measure = (pos: number) => {
         const dom = this.view.nodeDOM(pos);
-        if (!(dom instanceof HTMLElement)) return false;
+        if (!(dom instanceof HTMLElement)) return null;
         const r = dom.getBoundingClientRect();
-        const top = nat(r.top - top0), bottom = nat(r.bottom - top0);
+        const top = nat(r.top - top0);
+        catchUp(top);
+        return { dom, top, bottom: nat(r.bottom - top0) };
+      };
+      state.doc.descendants((node, pos) => {
+        if (node.type === N.table) {
+          const t = measure(pos);
+          if (!t) return false;
+          if (force) { force = false; if (t.top > start + 0.5) breakAt(blockAnchor(state.doc, pos), t.top); }
+          node.forEach((row, off) => {
+            const rpos = pos + 1 + off;
+            const r = measure(rpos);
+            if (!r || r.bottom <= end() + 0.05 || r.top <= start + 0.5) return;
+            if (off === 0) {
+              // The whole table moves on (with the heading before it).
+              if (heading && heading.top > start + 0.5) breakAt(heading.pos, heading.top);
+              else if (t.top > start + 0.5) breakAt(blockAnchor(state.doc, pos), t.top);
+            } else breakAt(rpos, r.top, rpos + row.nodeSize);
+          });
+          heading = null;
+          return false;
+        }
+        if (!node.isTextblock && !node.isAtom) return true;
+        const b = measure(pos);
+        if (!b) return false;
+        const { dom, top, bottom } = b;
+        if (force) { force = false; if (top > start + 0.5) breakAt(blockAnchor(state.doc, pos), top); }
+        if (node.type === N.page_break) { force = true; heading = null; return false; }
         const before = () => {
           if (heading && heading.top > start + 0.5) breakAt(heading.pos, heading.top); // keep a heading with what follows it
           else if (top > start + 0.5) breakAt(blockAnchor(state.doc, pos), top);
         };
-        if (bottom > end + 0.5) {
+        if (bottom > end() + 0.05) {
           const lines = node.isTextblock ? lineBoxes(dom, isGap) : [];
           if (!lines.length) before();
           lines.forEach((l, i) => {
             const lt = nat(l.top - top0), lb = nat(l.bottom - top0);
-            if (lb <= end + 0.5 || lt <= start + 0.5) return;
+            catchUp(lt);
+            if (lb <= end() + 0.05 || lt <= start + 0.5) return;
             if (i === 0) { before(); return; }
             const hit = this.view.posAtCoords({ left: l.left + 1, top: (l.top + l.bottom) / 2 });
             if (hit && hit.pos > pos && hit.pos < pos + node.nodeSize - 1) breakAt(hit.pos, lt);
@@ -783,16 +1368,39 @@ export class PageEditor {
         heading = node.type === N.heading ? { pos: blockAnchor(state.doc, pos), top } : null;
         return false;
       });
+      // And the sheets the last of it runs on over.
+      const tail = this.view.dom.lastElementChild;
+      const last = tail ? nat(tail.getBoundingClientRect().bottom - top0) : 0;
+      while (last > start + full + m * z) { start += sheet; sheets++; }
     }
-    const n = breaks.length + 1;
+    const n = sheets;
     this.layoutPaper(setup, n);
-    const key = breaks.map((b) => `${b.pos}:${Math.round(b.h)}`).join(",");
+    const key = breaks.map((b) => `${b.pos}:${b.rowEnd ?? ""}:${b.units.toFixed(1)}`).join(",");
     if (key !== this.lastBreaks) {
       this.lastBreaks = key;
-      const set = DecorationSet.create(state.doc, breaks.map((b) => Decoration.widget(b.pos, () => gapWidget(b.h), { side: -1, key: `gap${Math.round(b.h)}`, ignoreSelection: true })));
+      const set = DecorationSet.create(state.doc, breaks.map((b) => b.rowEnd !== undefined
+        ? Decoration.node(b.pos, b.rowEnd, { class: "row-gap", style: `--row-gap: ${gapHeight(b.units)}`, "data-gap": b.units.toFixed(2) })
+        : Decoration.widget(b.pos, () => gapWidget(b.units), { side: -1, key: `gap${b.units.toFixed(1)}`, ignoreSelection: true })));
       this.view.dispatch(state.tr.setMeta(pagesKey, set).setMeta("addToHistory", false));
     }
     if (n !== this.pages) { this.pages = n; this.hooks.onUpdate(); }
+  }
+
+  /**
+   * Get ready to print: lay the pages out at 100% (as they'll print, so a
+   * line that wraps a hair differently at another zoom can't move a break),
+   * and say the paper's size (CSS pixels) for the print dialog.
+   */
+  preparePrint(): { w: number; h: number } {
+    const setup = setupOf(this.view.state.doc);
+    if (this.showing && !setup.pageless) {
+      clearTimeout(this.pageTimer);
+      this.root.style.setProperty("--pz", "1");
+      this.paginate(1);
+      this.root.style.setProperty("--pz", String(this.zoom));
+    }
+    const { w, h } = paperOf(setup);
+    return { w, h };
   }
 
   /** The paper's size, margins and sheets. */
@@ -813,11 +1421,34 @@ export class PageEditor {
         return d;
       }));
     }
-    // Printing uses the same paper and margins.
+    this.drawMarks(hfOf(this.view.state.doc), setup, n);
+    // Printing uses the same paper; the page draws its own margins (pageless pages flow onto the printer's).
     let print = document.getElementById("page-print") as HTMLStyleElement | null;
     if (!print) { print = document.createElement("style"); print.id = "page-print"; document.head.append(print); }
-    const css = `@page { size: ${w}px ${h}px; margin: ${m}px; }`;
+    const css = `@page { size: ${w}px ${h}px; margin: ${setup.pageless ? m : 0}px; }`;
     if (print.textContent !== css) print.textContent = css;
+  }
+
+  /** The header, footer and page number on every sheet (drawn over the paper, in its margins). */
+  private drawMarks(hf: HeaderFooter, setup: PageSetup, n: number) {
+    const { h, m } = paperOf(setup);
+    const key = `${JSON.stringify(hf)}|${n}|${h}|${m}|${setup.pageless}`;
+    if (key === this.marksKey) return;
+    this.marksKey = key;
+    const out: HTMLElement[] = [];
+    if (!setup.pageless && (hf.header || hf.footer || hf.numbers !== "none")) {
+      const line = (cls: string, i: number, top: number, text: string, num: "" | "center" | "right") => {
+        const d = el("div", { class: `page-mark ${cls}` },
+          el("span", { class: "l", text }), el("span", { class: "c", text: num === "center" ? String(i + 1) : "" }), el("span", { class: "r", text: num === "right" ? String(i + 1) : "" }));
+        d.style.top = `calc((${i} * (${h} + ${PAGE_GAP} * var(--gapk, 1)) + ${top}) * var(--pz) * 1px)`;
+        return d;
+      };
+      for (let i = hf.skipFirst ? 1 : 0; i < n; i++) {
+        if (hf.header || hf.numbers === "header-right") out.push(line("head", i, 0, hf.header, hf.numbers === "header-right" ? "right" : ""));
+        if (hf.footer || hf.numbers.startsWith("footer")) out.push(line("foot", i, h - m, hf.footer, hf.numbers === "footer-center" ? "center" : hf.numbers === "footer-right" ? "right" : ""));
+      }
+    }
+    this.marks.replaceChildren(...out);
   }
 
   /** The page's text styles, as CSS variables (and their print colours). */
@@ -862,6 +1493,8 @@ export class PageEditor {
         { label: "Normal", key: "1 in", checked: s.margins === "normal", action: go({ margins: "normal" }) },
         { label: "Wide", key: "1½ in", checked: s.margins === "wide", action: go({ margins: "wide" }) },
       ] },
+      "sep",
+      { label: "Header and footer…", disabled: s.pageless, action: () => this.hfDialog() },
     ], Math.min(r.left, window.innerWidth - 240), r.bottom + 4, () => b.classList.remove("open"));
   }
 
@@ -929,14 +1562,28 @@ export class PageEditor {
       this.zoomMenu(r.left, r.bottom + 4, () => b.classList.remove("open"));
     } });
     zoomBtn.el.classList.add("zoom-btn");
-    const spacingBtn = toolButton({ icon: "lineSpacing", title: "Line spacing", onClick: (b) => {
+    const spacingBtn = toolButton({ icon: "lineSpacing", title: "Line and paragraph spacing", onClick: (b) => {
       const r = b.getBoundingClientRect();
-      const now = spacingOf(this.view.state.selection.$from.parent.attrs);
+      const p = this.view.state.selection.$from.parent;
+      const now = spacingOf(p.attrs);
+      const isPara = p.type === N.paragraph;
+      const style = stylesOf(this.view.state.doc).body;
+      // Space before and after: the style's (Normal text's), unless picked for these paragraphs.
+      const space = (k: "before" | "after") => [
+        { label: `Default (${style[k]} pt)`, checked: isPara && p.attrs[k] === null, action: () => this.run(setParaAttrs({ [k]: null })) },
+        "sep" as const,
+        ...SPACES.map((pt) => ({ label: `${pt} pt`, checked: isPara && p.attrs[k] === pt, action: () => this.run(setParaAttrs({ [k]: pt })) })),
+      ];
       b.classList.add("open");
-      showMenu(SPACINGS.map((v) => ({
-        label: v === "1" ? "Single" : v === "2" ? "Double" : v, checked: v === now,
-        action: () => this.run(setSpacing(v)),
-      })), r.left, r.bottom + 4, () => b.classList.remove("open"));
+      showMenu([
+        ...SPACINGS.map((v) => ({
+          label: v === "1" ? "Single" : v === "2" ? "Double" : v, checked: v === now,
+          action: () => this.run(setSpacing(v)),
+        })),
+        "sep",
+        { label: "Space before", disabled: !isPara, children: space("before") },
+        { label: "Space after", disabled: !isPara, children: space("after") },
+      ], r.left, r.bottom + 4, () => b.classList.remove("open"));
     } });
     this.toolNodes = [
       t("zoom", zoomBtn),
@@ -964,11 +1611,11 @@ export class PageEditor {
       t("bullets", toolButton({ icon: "listBullet", title: keys("Bulleted list (Ctrl+Shift+8)"), onClick: () => this.run(toggleList(N.bullet_list)) })),
       t("numbers", toolButton({ icon: "listNumber", title: keys("Numbered list (Ctrl+Shift+7)"), onClick: () => this.run(toggleList(N.ordered_list)) })),
       t("checks", toolButton({ icon: "checklist", title: keys("Checklist (Ctrl+Shift+9)"), onClick: () => this.run(toggleList(N.check_list)) })),
-      t("outdent", toolButton({ icon: "indentLess", title: "Decrease indent (Shift+Tab)", onClick: () => this.run(liftItem) })),
-      t("indent", toolButton({ icon: "indentMore", title: "Increase indent (Tab)", onClick: () => this.run(sinkItem) })),
+      t("outdent", toolButton({ icon: "indentLess", title: "Decrease indent (Shift+Tab)", onClick: () => this.run(this.outdentCmd()) })),
+      t("indent", toolButton({ icon: "indentMore", title: "Increase indent (Tab)", onClick: () => this.run(this.indentCmd()) })),
       divider(),
       t("quote", toolButton({ icon: "quote", title: "Quote", onClick: () => this.run(inside(this.view.state, N.blockquote) ? lift : wrapIn(N.blockquote)) })),
-      t("rule", toolButton({ icon: "hr", title: "Divider", onClick: () => this.run(insertRule) })),
+      t("insert", toolButton({ icon: "plus", caret: true, title: "Insert a picture, table, link or page break", onClick: (b) => this.insertMenu(b) })),
       divider(),
       t("clear", toolButton({ icon: "clearFormat", title: keys("Clear formatting (Ctrl+\\)"), onClick: () => this.run(clearFormatting) })),
       grow(),
@@ -978,6 +1625,10 @@ export class PageEditor {
     this.refresh();
     return this.toolNodes;
   }
+
+  /** The indent buttons: a level in or out in a list, otherwise the paragraph's indent. */
+  private indentCmd(): Command { return listAt(this.view.state) ? sinkItem : indentBy(1); }
+  private outdentCmd(): Command { return listAt(this.view.state) ? liftItem : indentBy(-1); }
 
   /** The colour swatches for text colour or highlight (the sheet palette's colours, by name). */
   private palette(anchor: HTMLElement, type: MarkType) {
@@ -1028,14 +1679,16 @@ export class PageEditor {
     const c = markHue(s, M.color), h = markHue(s, M.highlight);
     tl.color.set({ swatch: c ? resolveColor(`@${c}`, theme) : null });
     tl.highlight.set({ swatch: h ? resolveColor(hlToken(h, theme), theme) : null });
-    const a = alignOf(s.selection.$from.parent.attrs);
+    const picked = s.selection instanceof NodeSelection ? s.selection.node : null;
+    const a = picked?.type === N.image ? picked.attrs.align as Align : alignOf(s.selection.$from.parent.attrs);
     for (const k of ["left", "center", "right", "justify"] as const) tl[k].set({ on: a === k });
     const list = listAt(s)?.list.type ?? null;
     tl.bullets.set({ on: list === N.bullet_list });
     tl.numbers.set({ on: list === N.ordered_list });
     tl.checks.set({ on: list === N.check_list });
-    tl.outdent.set({ disabled: !list });
-    tl.indent.set({ disabled: !sinkItem(s) });
+    const para = plainPara(s);
+    tl.outdent.set({ disabled: list ? false : !(para && (para.attrs.indent as number) > 0) });
+    tl.indent.set({ disabled: list ? !sinkItem(s) : !(para && (para.attrs.indent as number) < MAX_INDENT) });
     tl.quote.set({ on: inside(s, N.blockquote) });
   }
 }

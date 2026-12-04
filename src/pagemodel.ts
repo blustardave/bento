@@ -2,18 +2,20 @@
  * Bento Pages: what a page can hold, and its contents in a Book.
  *
  * A page is a ProseMirror document. The schema is deliberately small:
- * paragraphs (with an alignment and line spacing) and headings (with an
- * alignment), quotes, bulleted,
- * numbered and check lists, dividers and line breaks; bold, italic,
- * underline, strikethrough, font, size, text colour and highlight (named palette
- * colours, so they suit every theme). No links, images or raw HTML yet, so
- * nothing in a page can reach out of it. Everything read from a file goes through the schema
- * (`Node.fromJSON` refuses unknown kinds of content) and attributes are
- * checked against short whitelists.
+ * paragraphs (with an alignment, line spacing, indent and space before and
+ * after) and headings (with an alignment), quotes, bulleted, numbered and
+ * check lists, tables, pictures, dividers, page breaks and line breaks;
+ * bold, italic, underline, strikethrough, font, size, text colour and
+ * highlight (named palette colours, so they suit every theme), and links.
+ * Nothing in a page can reach out of it: links are only http(s) and mailto
+ * (and open in the browser, never in Bento), pictures are held inline as
+ * data URLs (never fetched), and there's no raw HTML. Everything read from a
+ * file goes through the schema (`Node.fromJSON` refuses unknown kinds of
+ * content) and attributes are checked against short whitelists.
  *
  * The document itself carries its named text styles (Body, Title, Heading
  * 1–3: font, size, weight, colour, spacing) and its page setup (paper,
- * orientation, margins, or pageless).
+ * orientation, margins, or pageless) and its header, footer and page numbers.
  *
  * This file has no editor UI (that's pages.ts), so the file format and the
  * tests can use it without a page on screen.
@@ -21,6 +23,8 @@
 import { Schema, Node as PMNode, type NodeSpec, type MarkSpec, type Attrs } from "prosemirror-model";
 import { EditorState } from "prosemirror-state";
 import { addListNodes } from "prosemirror-schema-list";
+import { tableNodes } from "prosemirror-tables";
+import { safeImageUrl } from "./sanitize";
 import type { PageContent } from "./doc";
 
 export type Align = "left" | "center" | "right" | "justify";
@@ -35,10 +39,57 @@ export type Spacing = (typeof SPACINGS)[number];
 export const DEFAULT_SPACING: Spacing = "1.5";
 const spacing = (v: unknown): Spacing => (SPACINGS as readonly unknown[]).includes(v) ? (v as Spacing) : DEFAULT_SPACING;
 const spacingFromDOM = (dom: HTMLElement) => spacing(dom.style.lineHeight);
+/** Indents, in steps of half an inch (36 pt), up to 4 inches. */
+export const INDENT_STEP = 36;
+export const MAX_INDENT = 8;
+const validIndent = (v: unknown) => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= MAX_INDENT;
+/** Space before or after, in points (half points allowed). */
+export const validSpace = (v: unknown) => typeof v === "number" && v >= 0 && v <= 144 && Number.isInteger(v * 2);
+const spaceAttr = { default: null, validate: (v: unknown) => { if (!(v === null || validSpace(v))) throw new RangeError("space"); } };
+const spaceFromDOM = (dom: HTMLElement, k: string) => { const v = dom.getAttribute(`data-${k}`); const n = v === null ? NaN : Number(v); return validSpace(n) ? n : null; };
 const paraStyle = (n: PMNode) => {
-  const css = [align(n.attrs.align) === "left" ? "" : `text-align: ${align(n.attrs.align)}`, spacing(n.attrs.spacing) === DEFAULT_SPACING ? "" : `line-height: ${spacing(n.attrs.spacing)}`].filter(Boolean).join("; ");
-  return css ? { style: css } : {};
+  const a = n.attrs;
+  const css = [
+    align(a.align) === "left" ? "" : `text-align: ${align(a.align)}`,
+    spacing(a.spacing) === DEFAULT_SPACING ? "" : `line-height: ${spacing(a.spacing)}`,
+    validIndent(a.indent) && a.indent ? `margin-left: calc(${a.indent * INDENT_STEP} * var(--pt, 1.3333px))` : "",
+    validSpace(a.before) ? `margin-top: calc(${a.before} * var(--pt, 1.3333px))` : "",
+    validSpace(a.after) ? `margin-bottom: calc(${a.after} * var(--pt, 1.3333px))` : "",
+  ].filter(Boolean).join("; ");
+  const out: Record<string, string> = css ? { style: css } : {};
+  if (validIndent(a.indent) && a.indent) out["data-indent"] = String(a.indent);
+  if (validSpace(a.before)) out["data-before"] = String(a.before);
+  if (validSpace(a.after)) out["data-after"] = String(a.after);
+  return out;
 };
+
+/* ------------------------------ links ------------------------------ */
+
+/** A link a page may hold: web (http, https) or mail, nothing else (no javascript:, file: or app links). */
+export function safeHref(v: unknown): string | null {
+  if (typeof v !== "string" || !v || v.length > 2048 || /[\s\u0000-\u001f\u007f]/.test(v)) return null;
+  let u: URL;
+  try { u = new URL(v); } catch { return null; }
+  if (u.protocol === "mailto:") return /^mailto:[^@]+@[^@]+$/i.test(v) ? v : null;
+  return (u.protocol === "http:" || u.protocol === "https:") && u.hostname ? v : null;
+}
+/** What someone typed as a link, made into one: "example.com" → https, "a@b.co" → mailto. */
+export function hrefFromInput(text: string): string | null {
+  const t = text.trim();
+  if (!t) return null;
+  if (/^[^\s@:/]+@[^\s@]+\.[^\s@]+$/.test(t)) return safeHref(`mailto:${t}`);
+  if (/^[a-z][a-z0-9+.-]*:/i.test(t)) return safeHref(t);
+  return /^[^\s/]+\.[^\s/]+/.test(t) ? safeHref(`https://${t}`) : null;
+}
+
+/* ------------------------------ pictures ------------------------------ */
+
+/** The most one picture may take in a file (a data URL, in characters: about 15 MB of picture). */
+export const MAX_IMAGE_CHARS = 20_000_000;
+const validImage = (v: unknown) => typeof v === "string" && v.length <= MAX_IMAGE_CHARS && !!safeImageUrl(v);
+/** A picture's width, as a share of the text's width (null: its own size, up to the full width). */
+const validWidth = (v: unknown) => v === null || (typeof v === "number" && v >= 0.05 && v <= 1);
+const IMG_ALIGNS = new Set(["left", "center", "right"]);
 
 /** The palette (as in sheets: format.ts HUES), by name. Colours themselves live in the stylesheet, per theme. */
 export const PAGE_HUES = ["gray", "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink"] as const;
@@ -87,7 +138,6 @@ export const DEFAULT_STYLES: PageStyles = {
   h2: { font: "Segoe UI", size: 14, bold: true, italic: false, color: null, before: 12, after: 3 },
   h3: { font: "Segoe UI", size: 12, bold: true, italic: false, color: "gray", before: 10, after: 2 },
 };
-const validSpace = (v: unknown) => typeof v === "number" && v >= 0 && v <= 144 && Number.isInteger(v * 2);
 function checkStyles(v: unknown) {
   if (!v || typeof v !== "object" || Array.isArray(v)) throw new RangeError("styles");
   const o = v as Record<string, unknown>;
@@ -104,8 +154,8 @@ function checkStyles(v: unknown) {
 
 export interface PageSetup { size: "letter" | "a4"; landscape: boolean; margins: "narrow" | "normal" | "wide"; pageless: boolean }
 export const DEFAULT_SETUP: PageSetup = { size: "letter", landscape: false, margins: "normal", pageless: false };
-/** Paper in CSS pixels (96 to the inch), and margins. */
-export const PAPER = { letter: { w: 816, h: 1056 }, a4: { w: 794, h: 1123 } } as const;
+/** Paper in CSS pixels (96 to the inch: A4 exactly, so printed pages line up), and margins. */
+export const PAPER = { letter: { w: 816, h: 1056 }, a4: { w: 793.7, h: 1122.52 } } as const;
 export const MARGINS = { narrow: 48, normal: 96, wide: 144 } as const;
 function checkSetup(v: unknown) {
   const o = v as Record<string, unknown> | null;
@@ -117,6 +167,26 @@ export function paperOf(setup: PageSetup) {
   const p = PAPER[setup.size];
   return { w: setup.landscape ? p.h : p.w, h: setup.landscape ? p.w : p.h, m: MARGINS[setup.margins] };
 }
+/* --------------------------- header and footer --------------------------- */
+
+/** A line of text at the top and foot of every page, and where the page number goes. */
+export const NUMBERINGS = ["none", "header-right", "footer-center", "footer-right"] as const;
+export interface HeaderFooter {
+  header: string;
+  footer: string;
+  numbers: (typeof NUMBERINGS)[number];
+  /** Leave the first page without them (a cover or title page). */
+  skipFirst: boolean;
+}
+export const DEFAULT_HF: HeaderFooter = { header: "", footer: "", numbers: "none", skipFirst: false };
+export const MAX_HF_CHARS = 300;
+const validLine = (v: unknown) => typeof v === "string" && v.length <= MAX_HF_CHARS && !/[\n\r]/.test(v);
+function checkHf(v: unknown) {
+  const o = v as Record<string, unknown> | null;
+  if (!o || typeof o !== "object" || Object.keys(o).length !== 4 || !validLine(o.header) || !validLine(o.footer)
+    || !(NUMBERINGS as readonly unknown[]).includes(o.numbers) || typeof o.skipFirst !== "boolean") throw new RangeError("header");
+}
+export const hfOf = (doc: PMNode): HeaderFooter => doc.attrs.hf as HeaderFooter;
 export const stylesOf = (doc: PMNode): PageStyles => doc.attrs.styles as PageStyles;
 export const setupOf = (doc: PMNode): PageSetup => doc.attrs.setup as PageSetup;
 
@@ -124,15 +194,25 @@ const nodes: Record<string, NodeSpec> = {
   // The document carries its text styles and page setup.
   doc: {
     content: "block+",
-    attrs: { styles: { default: DEFAULT_STYLES, validate: checkStyles }, setup: { default: DEFAULT_SETUP, validate: checkSetup } },
+    attrs: {
+      styles: { default: DEFAULT_STYLES, validate: checkStyles },
+      setup: { default: DEFAULT_SETUP, validate: checkSetup },
+      hf: { default: DEFAULT_HF, validate: checkHf },
+    },
   },
   paragraph: {
     content: "inline*", group: "block",
     attrs: {
       align: { default: "left", validate: (v: unknown) => { if (!ALIGNS.has(v as string)) throw new RangeError("align"); } },
       spacing: { default: DEFAULT_SPACING, validate: (v: unknown) => { if (!(SPACINGS as readonly unknown[]).includes(v)) throw new RangeError("spacing"); } },
+      indent: { default: 0, validate: (v: unknown) => { if (!validIndent(v)) throw new RangeError("indent"); } },
+      before: spaceAttr,
+      after: spaceAttr,
     },
-    parseDOM: [{ tag: "p", getAttrs: (dom) => ({ align: alignFromDOM(dom as HTMLElement), spacing: spacingFromDOM(dom as HTMLElement) }) }],
+    parseDOM: [{ tag: "p", getAttrs: (dom) => {
+      const d = dom as HTMLElement, indent = Number(d.getAttribute("data-indent") ?? 0);
+      return { align: alignFromDOM(d), spacing: spacingFromDOM(d), indent: validIndent(indent) ? indent : 0, before: spaceFromDOM(d, "before"), after: spaceFromDOM(d, "after") };
+    } }],
     toDOM: (n) => ["p", paraStyle(n), 0],
   },
   heading: {
@@ -161,6 +241,34 @@ const nodes: Record<string, NodeSpec> = {
     group: "block",
     parseDOM: [{ tag: "hr" }],
     toDOM: () => ["hr"],
+  },
+  // Everything after it starts on a new page.
+  page_break: {
+    group: "block", atom: true, selectable: true,
+    parseDOM: [{ tag: "div.page-break" }],
+    toDOM: () => ["div", { class: "page-break" }, ["span", { class: "label" }, "Page break"]],
+  },
+  // A picture between paragraphs, held in the page itself.
+  image: {
+    group: "block", atom: true, draggable: true,
+    attrs: {
+      src: { validate: (v: unknown) => { if (!validImage(v)) throw new RangeError("image"); } },
+      alt: { default: "", validate: (v: unknown) => { if (typeof v !== "string" || v.length > 1000) throw new RangeError("alt"); } },
+      width: { default: null, validate: (v: unknown) => { if (!validWidth(v)) throw new RangeError("width"); } },
+      align: { default: "center", validate: (v: unknown) => { if (!IMG_ALIGNS.has(v as string)) throw new RangeError("align"); } },
+    },
+    // Only pictures that are already in the page (data URLs): a pasted web
+    // picture isn't fetched (that would tell its site the page was opened).
+    parseDOM: [{ tag: "img[src]", getAttrs: (dom) => {
+      const d = dom as HTMLElement, src = d.getAttribute("src");
+      if (!validImage(src)) return false;
+      const w = Number(d.getAttribute("data-width")), a = d.getAttribute("data-align") ?? "center";
+      return { src, alt: (d.getAttribute("alt") ?? "").slice(0, 1000), width: d.hasAttribute("data-width") && validWidth(w) ? w : null, align: IMG_ALIGNS.has(a) ? a : "center" };
+    } }],
+    toDOM: (n) => ["img", {
+      class: "page-img", src: n.attrs.src, alt: n.attrs.alt, "data-align": n.attrs.align,
+      ...(n.attrs.width === null ? {} : { "data-width": String(n.attrs.width), style: `width: ${n.attrs.width * 100}%` }),
+    }],
   },
   text: { group: "inline" },
   hard_break: {
@@ -215,12 +323,34 @@ const marks: Record<string, MarkSpec> = {
     parseDOM: [{ tag: "span[data-size]", getAttrs: (dom) => { const pt = Number((dom as HTMLElement).getAttribute("data-size")); return validSize(pt) ? { pt } : false; } }],
     toDOM: (m) => ["span", { "data-size": String(m.attrs.pt), style: `font-size: calc(${m.attrs.pt} * var(--pt))` }, 0],
   },
+  // A web or mail link. Not inclusive: typing at its end carries on as plain text.
+  link: {
+    attrs: { href: { validate: (v: unknown) => { if (!safeHref(v)) throw new RangeError("href"); } } },
+    inclusive: false,
+    parseDOM: [{ tag: "a[href]", getAttrs: (dom) => { const href = safeHref((dom as HTMLElement).getAttribute("href")); return href ? { href } : false; } }],
+    toDOM: (m) => ["a", { href: m.attrs.href, rel: "noopener noreferrer nofollow", title: m.attrs.href }, 0],
+  },
   highlight: {
     attrs: { c: hueAttr },
     parseDOM: [{ tag: "mark[data-hl]", getAttrs: (dom) => hueFrom((dom as HTMLElement).getAttribute("data-hl")) }],
     toDOM: (m) => ["mark", { "data-hl": m.attrs.c }, 0],
   },
 };
+
+/* ------------------------------ tables ------------------------------ */
+
+const span = { default: 1, validate: (v: unknown) => { if (!Number.isInteger(v) || (v as number) < 1 || (v as number) > 1000) throw new RangeError("span"); } };
+/** Column widths, in CSS pixels at 100%, one per column the cell spans (or none). */
+const colwidth = { default: null, validate: (v: unknown) => {
+  if (v !== null && !(Array.isArray(v) && v.length <= 1000 && v.every((w) => Number.isInteger(w) && w >= 0 && w <= 5000))) throw new RangeError("colwidth");
+} };
+const tableSpecs = tableNodes({
+  tableGroup: "block",
+  // Cells hold text, lists, quotes and pictures (not tables or page breaks).
+  cellContent: "(paragraph | heading | bullet_list | ordered_list | check_list | blockquote | image | horizontal_rule)+",
+  cellAttributes: {},
+});
+for (const k of ["table_cell", "table_header"] as const) tableSpecs[k] = { ...tableSpecs[k], attrs: { colspan: span, rowspan: span, colwidth } };
 
 const base = new Schema({ nodes, marks });
 const listNodes = addListNodes(base.spec.nodes, "paragraph block*", "block");
@@ -239,12 +369,15 @@ export const schema = new Schema({
       attrs: { checked: { default: false, validate: (v: unknown) => { if (typeof v !== "boolean") throw new RangeError("checked"); } } },
       parseDOM: [{ tag: "li[data-checked]", getAttrs: (dom) => ({ checked: (dom as HTMLElement).getAttribute("data-checked") === "true" }) }],
       toDOM: (n) => ["li", { "data-checked": String(n.attrs.checked) }, 0],
-    }),
+    })
+    .append(tableSpecs),
   marks: base.spec.marks,
 });
 
 /** The most a page may hold, in characters, when read from a file (about 5,000 printed pages). */
 export const MAX_PAGE_CHARS = 20_000_000;
+/** And in pictures (data URL characters, all together). */
+export const MAX_PAGE_IMAGES = 300_000_000;
 
 /** A page's contents in a Book: the editor state, plus counters for "unsaved changes". */
 export class PageModel implements PageContent {
@@ -261,7 +394,7 @@ export class PageModel implements PageContent {
 /** A new, empty page: A4 paper, unless the system is set up for US Letter (US, Canada, Mexico, the Philippines…). */
 export function emptyPage(locale = typeof navigator === "undefined" ? "en-US" : navigator.language): PMNode {
   const letter = /-(US|CA|MX|PH|CL|CO|VE|PR|GT|CR|PA|SV|DO|NI)$/i.test(locale);
-  return schema.node("doc", { styles: DEFAULT_STYLES, setup: { ...DEFAULT_SETUP, size: letter ? "letter" : "a4" } }, [schema.node("paragraph")]);
+  return schema.node("doc", { styles: DEFAULT_STYLES, setup: { ...DEFAULT_SETUP, size: letter ? "letter" : "a4" }, hf: DEFAULT_HF }, [schema.node("paragraph")]);
 }
 
 /**
@@ -271,13 +404,14 @@ export function emptyPage(locale = typeof navigator === "undefined" ? "en-US" : 
  */
 export function pageFromJSON(json: unknown): PMNode {
   if (!json || typeof json !== "object") throw new Error("not a page");
-  let chars = 0;
+  let chars = 0, pics = 0;
   // Count text first: a crafted file shouldn't get to build a gigantic document.
   const walk = (n: unknown, depth: number) => {
     if (depth > 200) throw new Error("too deep");
     if (!n || typeof n !== "object") return;
-    const o = n as { text?: unknown; content?: unknown };
+    const o = n as { text?: unknown; content?: unknown; attrs?: { src?: unknown } };
     if (typeof o.text === "string") { chars += o.text.length; if (chars > MAX_PAGE_CHARS) throw new Error("too big"); }
+    if (typeof o.attrs?.src === "string") { pics += o.attrs.src.length; if (pics > MAX_PAGE_IMAGES) throw new Error("too big"); }
     if (Array.isArray(o.content)) for (const c of o.content) walk(c, depth + 1);
   };
   walk(json, 0);

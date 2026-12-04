@@ -35,6 +35,7 @@ import { cmdKey, isAltGr, isMac, keys, localiseTitles, osName } from "./platform
 import { WheelZoom } from "./wheelzoom";
 import { sheetPreview } from "./thumbnail";
 import { ScrollAssist } from "./scrollassist";
+import { IMAGE_TYPES, loadImage } from "./imageload";
 
 const $ = (id: string) => document.getElementById(id)!;
 
@@ -129,8 +130,8 @@ export class App {
         // Dropping pictures onto a sheet places them on it.
         const pics = files.filter((f) => IMAGE_EXT.test(f.name));
         if (pics.length && this.active && pics.length === files.length) {
-          // Pages can't hold pictures yet: don't drop them into the sheet hidden behind the page.
-          if (this.isPage()) { toast("Pictures can't go in Words documents yet"); return; }
+          // In a Words document, they go in at the cursor.
+          if (this.isPage()) { void this.dropPagePictures(pics); return; }
           for (const f of pics) this.insertImageRef(f);
           return;
         }
@@ -286,7 +287,8 @@ export class App {
   private printPage() {
     if (!this.isPage()) return;
     closeMenus();
-    printWindow().catch((e) => toast(`Couldn't print: ${e instanceof Error ? e.message : String(e)}`, true));
+    const paper = this.pages.preparePrint();
+    printWindow(paper.w, paper.h).catch((e) => toast(`Couldn't print: ${e instanceof Error ? e.message : String(e)}`, true));
   }
 
   private countMenu() {
@@ -1879,7 +1881,8 @@ export class App {
       ["Words", [
         ["Normal text", keys("Ctrl+Alt+0")], ["Heading 1–3", keys("Ctrl+Alt+1") + "–3"], ["Justify", keys("Ctrl+Shift+J")],
         ["Bulleted list", keys("Ctrl+Shift+8")], ["Numbered list", keys("Ctrl+Shift+7")], ["Checklist", keys("Ctrl+Shift+9")],
-        ["Tick / untick", keys("Ctrl+Enter")], ["Indent / outdent", "Tab / ⇧Tab"], ["Strikethrough", keys("Ctrl+Shift+X")],
+        ["Tick / untick", keys("Ctrl+Enter")], ["Page break", keys("Ctrl+Enter")], ["Indent / outdent", "Tab / ⇧Tab"],
+        ["Link", keys("Ctrl+K")], ["Open a link", keys("Ctrl+click")], ["Next table cell", "Tab"], ["Strikethrough", keys("Ctrl+Shift+X")],
         ["Line break", "⇧Enter"], ["Bigger / smaller text", keys("Ctrl+Shift+.") + " / ,"], ["Print or save as PDF", keys("Ctrl+P")],
       ]],
       ["Files & view", [
@@ -2390,17 +2393,31 @@ export class App {
 
   /** Ask for a picture file. */
   private pickImage(mode: "cell" | "over") {
-    const input = el("input", { type: "file", accept: "image/png,image/jpeg,image/gif,image/webp,image/bmp,image/svg+xml" }) as HTMLInputElement;
+    const input = el("input", { type: "file", accept: IMAGE_TYPES }) as HTMLInputElement;
     input.addEventListener("change", () => { const f = input.files?.[0]; if (f) this.insertImageFile(f, mode); });
     input.click();
   }
 
+  /** Pictures dropped on a Words document: read them, then put them in at the cursor. */
+  private async dropPagePictures(refs: import("./native").FileRef[]) {
+    const files: File[] = [];
+    for (const ref of refs) {
+      try { files.push(await this.imageFileOf(ref)); } catch (e) { toast(`Couldn't read ${ref.name}: ${e}`, true); }
+    }
+    if (files.length) await this.pages.insertImages(files);
+  }
+
+  private async imageFileOf(ref: import("./native").FileRef): Promise<File> {
+    if (ref.file) return ref.file;
+    const bytes = await readFile(ref);
+    const ext = ref.name.split(".").pop()!.toLowerCase();
+    const type = ext === "jpg" ? "image/jpeg" : ext === "svg" ? "image/svg+xml" : `image/${ext}`;
+    return new File([bytes as Uint8Array<ArrayBuffer>], ref.name, { type });
+  }
+
   private async insertImageRef(ref: import("./native").FileRef) {
     try {
-      const bytes = await readFile(ref);
-      const ext = ref.name.split(".").pop()!.toLowerCase();
-      const type = ext === "jpg" ? "image/jpeg" : ext === "svg" ? "image/svg+xml" : `image/${ext}`;
-      await this.insertImageFile(new File([bytes as Uint8Array<ArrayBuffer>], ref.name, { type }), "over");
+      await this.insertImageFile(await this.imageFileOf(ref), "over");
     } catch (e) { toast(`Couldn't read ${ref.name}: ${e}`, true); }
   }
 
@@ -3057,26 +3074,3 @@ function dot(fill: string, ring: string): string {
   return `<svg viewBox="0 0 16 16" width="14" height="14"><circle cx="8" cy="8" r="5.25" fill="${fill}" stroke="${ring}" stroke-width="1.5"/></svg>`;
 }
 
-/** Read a picture, shrinking very large ones so files stay small. */
-async function loadImage(file: Blob): Promise<{ url: string; w: number; h: number }> {
-  const url = await new Promise<string>((res, rej) => {
-    const r = new FileReader();
-    r.onload = () => res(r.result as string);
-    r.onerror = () => rej(r.error);
-    r.readAsDataURL(file);
-  });
-  const img = new Image();
-  await new Promise<void>((res, rej) => { img.onload = () => res(); img.onerror = () => rej(new Error("bad image")); img.src = url; });
-  let w = img.naturalWidth || 300, h = img.naturalHeight || 200;
-  const MAX = 1600;
-  if ((w > MAX || h > MAX || file.size > 1_500_000) && file.type !== "image/svg+xml" && file.type !== "image/gif") {
-    const k = Math.min(1, MAX / Math.max(w, h));
-    w = Math.round(w * k); h = Math.round(h * k);
-    const cv = document.createElement("canvas");
-    cv.width = w; cv.height = h;
-    cv.getContext("2d")!.drawImage(img, 0, 0, w, h);
-    const png = file.type === "image/png";
-    return { url: cv.toDataURL(png ? "image/png" : "image/jpeg", 0.88), w, h };
-  }
-  return { url, w, h };
-}

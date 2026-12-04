@@ -219,9 +219,16 @@ export async function removeFile(path: string): Promise<void> {
   await invoke("remove_file", { path });
 }
 
-/** Print (Words): the system print dialog, which also saves as PDF. */
-export async function printWindow(): Promise<void> {
+/** Print (Words): the system print dialog, which also saves as PDF, set up for this paper (CSS pixels). */
+export async function printWindow(width: number, height: number): Promise<void> {
   if (!isTauri) { window.print(); return; }
   const { invoke } = await import("@tauri-apps/api/core");
-  await invoke("print_page");
+  await invoke("print_page", { width, height });
+}
+
+/** Open a web or mail link in the system's browser or mail app (never in Bento itself). */
+export async function openUrl(url: string): Promise<void> {
+  if (!isTauri) { window.open(url, "_blank", "noopener,noreferrer"); return; }
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("open_url", { url });
 }

@@ -7,7 +7,9 @@
  * sheets. Version 3 adds Bento Pages: `kind: "page"` and the page's contents
  * (sheet files are still written as version 2, so older Bentos keep opening
  * them; an older Bento asked to open a page says to update). Version 4 is a
- * Words document with text styles, page setup, fonts and sizes. All are read.
+ * Words document with text styles, page setup, fonts and sizes; version 5
+ * adds links, pictures, tables, page breaks, indents and headers and footers.
+ * All are read.
  */
 import { isCondOp, type FilterCond } from "./filtercond";
 import { Delimiter, LineEnding } from "./csv";
@@ -20,11 +22,11 @@ import { MAX_COLS } from "./util";
 import { PageModel, pageFromJSON } from "./pagemodel";
 
 /** The newest file version this Bento reads. */
-export const BENTO_VERSION = 4;
+export const BENTO_VERSION = 5;
 /** What sheet files are written as. */
 const SHEET_VERSION = 2;
-/** What Words documents are written as (4: text styles, page setup, fonts and sizes). */
-const PAGE_VERSION = 4;
+/** What Words documents are written as (5: links, pictures, tables, page breaks, indents, headers and footers). */
+const PAGE_VERSION = 5;
 
 /** One sheet's contents, as stored in the file. */
 export interface SheetData {
