@@ -154,7 +154,9 @@ input, textarea { font: inherit; color: inherit; }
    picking one (its name turns bold) moves nothing. */
 #tabs {
   display: flex; align-items: flex-end; align-self: stretch;
-  gap: 8px; padding: 0 8px; min-width: 0; overflow: hidden;
+  gap: 8px; padding: 0 8px; min-width: 0;
+  /* Tabs never shrink past a readable width; past that the row scrolls. */
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
   --tab-hover: color-mix(in srgb, var(--bg) 55%, var(--chrome));
 }
 
@@ -165,9 +167,9 @@ input, textarea { font: inherit; color: inherit; }
   /* Sized to the name (up to a limit), so the close button sits just after
      it rather than across a gap. */
   max-width: 220px; flex: 0 1 auto;
-  /* Small enough that a row of tabs shrinks rather than spilling over the
-     strip's edge, which would cut off the open tab's right-hand corner. */
-  min-width: 36px;
+  /* Shrinks with many tabs open, but not below a readable name; past that
+     the strip scrolls sideways. */
+  min-width: 112px; flex-shrink: 1;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -193,7 +195,7 @@ input, textarea { font: inherit; color: inherit; }
 .tab .name > .t, .sheet-tab .label > .t, .tab .name::after, .sheet-tab .label::after { grid-area: 1 / 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab .name::after, .sheet-tab .label::after { content: attr(data-name); font-weight: 600; visibility: hidden; height: 0; }
 .tab.active .name, .sheet-tab.active .label { font-weight: 600; }
-.tab.active { min-width: 72px; }
+#tabs::-webkit-scrollbar { display: none; }
 
 /* The thin line between tabs: gone next to the active tab or the hovered
    one, as the tab itself marks the edge there. */
@@ -1721,8 +1723,22 @@ input.switch:focus-visible { outline: 2px solid var(--accent-soft); outline-offs
 /* The text-style menu button shows the style's name. */
 #toolbar .tb.style-btn { width: 118px; justify-content: space-between; padding: 0 4px 0 9px; }
 #toolbar .tb.style-btn .txt { font-weight: 500; font-size: 13px; }
-#toolbar .tb.psize-btn { width: 46px; justify-content: space-between; padding: 0 4px 0 9px; }
-#toolbar .tb.psize-btn .txt { font-weight: 500; font-size: 13px; font-variant-numeric: tabular-nums; }
+/* The Words toolbar has Docs' full set of buttons, so they sit a little
+   closer than the sheet's to fit a default-sized window. */
+:where(#app.page-mode) #toolbar .tb { padding: 0 5px; min-width: 28px; }
+:where(#app.page-mode) #toolbar .div { margin: 0 5px; }
+:where(#app.page-mode) #toolbar .tb.style-btn { width: 110px; }
+:where(#app.page-mode) #toolbar .tb.font-btn { width: 86px; }
+/* Words' font size: − box +, as in Docs, but with no ring round the number;
+   a soft background shows it can be typed in. */
+.size-input.page-size { width: 32px; box-shadow: none; font-weight: 500; color: var(--text); cursor: text; }
+.size-input.page-size:hover { box-shadow: none; background: var(--surface); }
+.size-input.page-size:focus { box-shadow: none; background: var(--accent-soft); }
+/* The list button and its arrow sit together as one control. */
+#toolbar .split { display: flex; align-items: center; }
+#toolbar .split .tb:first-child { border-radius: 6px 0 0 6px; padding-right: 3px; }
+#toolbar .tb.split-caret { min-width: 14px; padding: 0 1px; border-radius: 0 6px 6px 0; }
+#toolbar .tb.split-caret .caret { margin: 0; }
 #toolbar .tb.zoom-btn { width: 64px; justify-content: space-between; padding: 0 4px 0 9px; }
 #toolbar .tb.zoom-btn .txt { font-weight: 500; font-size: 13px; }
 

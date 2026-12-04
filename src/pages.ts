@@ -33,7 +33,7 @@ import { ImageView, TableView } from "./pageviews";
 import { IMAGE_TYPES, loadImage } from "./imageload";
 import { openUrl } from "./native";
 import { safeImageUrl } from "./sanitize";
-import { divider, grow, icon, toolButton, type ToolButton } from "./toolbar";
+import { divider, grow, icon, toolButton, type IconName, type ToolButton } from "./toolbar";
 import { formDialog, showMenu, showPopover, toast, type MenuItem } from "./ui";
 import { el } from "./util";
 import { keys } from "./platform";
@@ -205,6 +205,14 @@ function fontAt(state: EditorState) {
 /** A font for the selection; its style's own font takes the mark off. */
 const setFont = (f: string): Command => (state, dispatch) => setMarkAttrs(M.font, f === fontAt(state).style.font ? null : { f })(state, dispatch);
 const setSize = (pt: number): Command => (state, dispatch) => setMarkAttrs(M.size, pt === fontAt(state).style.size ? null : { pt })(state, dispatch);
+/** The alignment picker's choices: value, icon, label. */
+const ALIGNS: [Align, IconName, string][] = [
+  ["left", "alignL", "Align left (Ctrl+Shift+L)"],
+  ["center", "alignC", "Centre (Ctrl+Shift+E)"],
+  ["right", "alignR", "Align right (Ctrl+Shift+R)"],
+  ["justify", "alignJ", "Justify (Ctrl+Shift+J)"],
+];
+
 /** One size bigger or smaller (Ctrl+Shift+. and Ctrl+Shift+, as in Docs and Pages). */
 const stepSize = (dir: 1 | -1): Command => (state, dispatch) => {
   const now = fontAt(state).size;
@@ -715,6 +723,7 @@ export class PageEditor {
   private lastBreaks = "";
   private lookKey = "";
   private toolNodes: HTMLElement[] | null = null;
+  private sizeInput: HTMLInputElement | null = null;
   /** Where each page was scrolled to, so switching tabs comes back to the same place. */
   private scrolls = new WeakMap<Book, number>();
   private frame = 0;
@@ -1168,17 +1177,15 @@ export class PageEditor {
     return false;
   }
 
-  /** The Insert menu: picture, table, link, page break, divider. */
+  /** The Insert menu: table, page break, divider (pictures and links have their own buttons). */
   private insertMenu(b: HTMLElement) {
     const r = b.getBoundingClientRect();
     const inTable = isInTable(this.view.state);
     b.classList.add("open");
     showMenu([
-      { label: "Picture…", action: () => this.pickImages() },
       { label: "Table", disabled: inTable, children: [[2, 2], [3, 3], [4, 4], [3, 5], [5, 3], [6, 4], [8, 6]].map(([rows, cols]) => ({
         label: `${cols} × ${rows}`, action: () => this.run(insertTable(rows, cols)),
       })) },
-      { label: "Link…", key: keys("Ctrl+K"), action: () => this.linkDialog() },
       "sep",
       { label: "Page break", key: keys("Ctrl+Enter"), action: () => this.run(insertPageBreak) },
       { label: "Divider", action: () => this.run(insertRule) },
@@ -1548,14 +1555,59 @@ export class PageEditor {
         r.left, r.bottom + 4, () => b.classList.remove("open"));
     } });
     fontBtn.el.classList.add("font-btn");
-    const sizeBtn = toolButton({ text: "11", caret: true, title: keys("Size (Ctrl+Shift+. / Ctrl+Shift+,)"), onClick: (b) => {
-      const r = b.getBoundingClientRect();
+    // Font size as in Docs: type a size, or step it with − and +; clicking the number lists the usual sizes.
+    const sizeInput = el("input", { class: "size-input page-size", type: "text", inputmode: "decimal", value: "11", "aria-label": "Font size", title: keys("Font size (Ctrl+Shift+. / Ctrl+Shift+,)") }) as HTMLInputElement;
+    this.sizeInput = sizeInput;
+    const applySize = (v: number) => {
+      if (!Number.isFinite(v) || v <= 0) { this.refresh(); this.view.focus(); return; }
+      this.run(setSize(Math.min(400, Math.max(4, Math.round(v * 2) / 2))));
+    };
+    sizeInput.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") { e.preventDefault(); applySize(Number(sizeInput.value)); }
+      else if (e.key === "Escape") { e.preventDefault(); this.refresh(); this.view.focus(); }
+    });
+    sizeInput.addEventListener("focus", () => sizeInput.select());
+    sizeInput.addEventListener("click", () => {
+      const r = sizeInput.getBoundingClientRect();
       const now = fontAt(this.view.state).size;
-      b.classList.add("open");
-      showMenu(PAGE_SIZES.map((pt) => ({ label: String(pt), checked: pt === now, action: () => this.run(setSize(pt)) })),
-        r.left, r.bottom + 4, () => b.classList.remove("open"));
+      showMenu(PAGE_SIZES.map((pt) => ({ label: String(pt), checked: pt === now, action: () => this.run(setSize(pt)) })), r.left, r.bottom + 4);
+    });
+    sizeInput.addEventListener("blur", () => this.refresh());
+    const sizeMinus = toolButton({ icon: "minus", title: keys("Decrease font size (Ctrl+Shift+,)"), onClick: () => this.run(stepSize(-1)) });
+    const sizePlus = toolButton({ icon: "plus", title: keys("Increase font size (Ctrl+Shift+.)"), onClick: () => this.run(stepSize(1)) });
+    // Alignment, as in Docs: one button showing the current alignment, opening a row of the four.
+    const alignBtn = toolButton({ icon: "alignL", caret: true, title: "Align and indent", onClick: (b) => {
+      const s = this.view.state;
+      const picked = s.selection instanceof NodeSelection ? s.selection.node : null;
+      const cur = picked?.type === N.image ? picked.attrs.align as Align : alignOf(s.selection.$from.parent.attrs);
+      const row = el("div", { class: "icon-row" });
+      let close = () => {};
+      for (const [v, ic, label] of ALIGNS) {
+        const btn = el("button", { class: "tb" + (cur === v ? " on" : ""), title: keys(label), "aria-label": label }, icon(ic));
+        btn.addEventListener("mousedown", (e) => e.preventDefault());
+        btn.addEventListener("click", () => { close(); this.run(setAlign(v)); });
+        row.append(btn);
+      }
+      close = showPopover(b, row);
     } });
-    sizeBtn.el.classList.add("psize-btn");
+    // Lists, as in Docs: the button toggles the list, its arrow picks the kind.
+    const listBtn = toolButton({ icon: "listBullet", title: keys("Bulleted list (Ctrl+Shift+8)"), onClick: () => {
+      const cur = listAt(this.view.state)?.list.type;
+      this.run(toggleList(cur === N.ordered_list ? N.ordered_list : N.bullet_list));
+    } });
+    const listMenu = toolButton({ caret: true, title: "List options", onClick: (b) => {
+      const r = b.getBoundingClientRect();
+      const cur = listAt(this.view.state)?.list.type ?? null;
+      b.classList.add("open");
+      showMenu([
+        { label: "Bulleted list", key: keys("Ctrl+Shift+8"), checked: cur === N.bullet_list, action: () => this.run(toggleList(N.bullet_list)) },
+        { label: "Numbered list", key: keys("Ctrl+Shift+7"), checked: cur === N.ordered_list, action: () => this.run(toggleList(N.ordered_list)) },
+        // Not built yet.
+        { label: "Lettered list", disabled: true, action: () => {} },
+      ], r.left, r.bottom + 4, () => b.classList.remove("open"));
+    } });
+    listMenu.el.classList.add("split-caret");
     const zoomBtn = toolButton({ text: this.zoomText(), caret: true, title: keys("Zoom (Ctrl+= / Ctrl+-)"), onClick: (b) => {
       const r = b.getBoundingClientRect();
       b.classList.add("open");
@@ -1585,38 +1637,41 @@ export class PageEditor {
         { label: "Space after", disabled: !isPara, children: space("after") },
       ], r.left, r.bottom + 4, () => b.classList.remove("open"));
     } });
+    // In Google Docs' order.
     this.toolNodes = [
-      t("zoom", zoomBtn),
-      divider(),
       t("undo", toolButton({ icon: "undo", title: keys("Undo (Ctrl+Z)"), onClick: () => this.run(undo) })),
       t("redo", toolButton({ icon: "redo", title: keys("Redo (Ctrl+Y)"), onClick: () => this.run(redo) })),
+      // Not built yet.
+      toolButton({ icon: "spellcheck", title: "Spelling and grammar check (coming soon)", onClick: () => {} }).el,
+      t("zoom", zoomBtn),
       divider(),
       t("style", styleBtn),
+      divider(),
       t("font", fontBtn),
-      t("size", sizeBtn),
+      divider(),
+      el("div", { class: "stepper page-stepper" }, t("sizeMinus", sizeMinus), sizeInput, t("sizePlus", sizePlus)),
       divider(),
       t("bold", toolButton({ icon: "bold", title: keys("Bold (Ctrl+B)"), onClick: () => this.run(toggleMark(M.strong)) })),
       t("italic", toolButton({ icon: "italic", title: keys("Italic (Ctrl+I)"), onClick: () => this.run(toggleMark(M.em)) })),
       t("underline", toolButton({ icon: "underline", title: keys("Underline (Ctrl+U)"), onClick: () => this.run(toggleMark(M.underline)) })),
       t("strike", toolButton({ icon: "strike", title: keys("Strikethrough (Ctrl+Shift+X)"), onClick: () => this.run(toggleMark(M.strike)) })),
       t("color", toolButton({ icon: "textColor", title: "Text colour", onClick: (b) => this.palette(b, M.color) })),
-      t("highlight", toolButton({ icon: "fill", title: "Highlight", onClick: (b) => this.palette(b, M.highlight) })),
+      t("highlight", toolButton({ icon: "highlighter", title: "Highlight colour", onClick: (b) => this.palette(b, M.highlight) })),
       divider(),
-      t("left", toolButton({ icon: "alignL", title: keys("Align left (Ctrl+Shift+L)"), onClick: () => this.run(setAlign("left")) })),
-      t("center", toolButton({ icon: "alignC", title: keys("Centre (Ctrl+Shift+E)"), onClick: () => this.run(setAlign("center")) })),
-      t("right", toolButton({ icon: "alignR", title: keys("Align right (Ctrl+Shift+R)"), onClick: () => this.run(setAlign("right")) })),
-      t("justify", toolButton({ icon: "alignJ", title: keys("Justify (Ctrl+Shift+J)"), onClick: () => this.run(setAlign("justify")) })),
+      t("link", toolButton({ icon: "link", title: keys("Insert link (Ctrl+K)"), onClick: () => this.linkDialog() })),
+      // Not built yet.
+      toolButton({ icon: "comment", title: "Add comment (coming soon)", onClick: () => {} }).el,
+      t("image", toolButton({ icon: "image", title: "Insert picture", onClick: () => this.pickImages() })),
+      divider(),
+      t("align", alignBtn),
       t("spacing", spacingBtn),
-      divider(),
-      t("bullets", toolButton({ icon: "listBullet", title: keys("Bulleted list (Ctrl+Shift+8)"), onClick: () => this.run(toggleList(N.bullet_list)) })),
-      t("numbers", toolButton({ icon: "listNumber", title: keys("Numbered list (Ctrl+Shift+7)"), onClick: () => this.run(toggleList(N.ordered_list)) })),
+      el("div", { class: "split" }, t("list", listBtn), t("listMenu", listMenu)),
       t("checks", toolButton({ icon: "checklist", title: keys("Checklist (Ctrl+Shift+9)"), onClick: () => this.run(toggleList(N.check_list)) })),
       t("outdent", toolButton({ icon: "indentLess", title: "Decrease indent (Shift+Tab)", onClick: () => this.run(this.outdentCmd()) })),
       t("indent", toolButton({ icon: "indentMore", title: "Increase indent (Tab)", onClick: () => this.run(this.indentCmd()) })),
       divider(),
       t("quote", toolButton({ icon: "quote", title: "Quote", onClick: () => this.run(inside(this.view.state, N.blockquote) ? lift : wrapIn(N.blockquote)) })),
-      t("insert", toolButton({ icon: "plus", caret: true, title: "Insert a picture, table, link or page break", onClick: (b) => this.insertMenu(b) })),
-      divider(),
+      t("insert", toolButton({ icon: "plus", caret: true, title: "Insert a table, page break or divider", onClick: (b) => this.insertMenu(b) })),
       t("clear", toolButton({ icon: "clearFormat", title: keys("Clear formatting (Ctrl+\\)"), onClick: () => this.run(clearFormatting) })),
       grow(),
       t("setup", toolButton({ icon: "page", title: "Page setup", onClick: (b) => this.setupMenu(b) })),
@@ -1671,7 +1726,9 @@ export class PageEditor {
     const f = fontAt(s);
     tl.font.set({ text: fontName(f.font) });
     (tl.font.el.querySelector(".txt") as HTMLElement | null)?.style.setProperty("font-family", f.font === "Segoe UI" ? "" : `"${f.font}", var(--font-ui)`);
-    tl.size.set({ text: String(f.size) });
+    if (this.sizeInput && document.activeElement !== this.sizeInput) this.sizeInput.value = String(f.size);
+    tl.sizeMinus.set({ disabled: f.size <= PAGE_SIZES[0] });
+    tl.sizePlus.set({ disabled: f.size >= PAGE_SIZES[PAGE_SIZES.length - 1] });
     tl.bold.set({ on: markActive(s, M.strong) });
     tl.italic.set({ on: markActive(s, M.em) });
     tl.underline.set({ on: markActive(s, M.underline) });
@@ -1681,10 +1738,9 @@ export class PageEditor {
     tl.highlight.set({ swatch: h ? resolveColor(hlToken(h, theme), theme) : null });
     const picked = s.selection instanceof NodeSelection ? s.selection.node : null;
     const a = picked?.type === N.image ? picked.attrs.align as Align : alignOf(s.selection.$from.parent.attrs);
-    for (const k of ["left", "center", "right", "justify"] as const) tl[k].set({ on: a === k });
+    tl.align.set({ icon: ALIGNS.find(([v]) => v === a)?.[1] ?? "alignL" });
     const list = listAt(s)?.list.type ?? null;
-    tl.bullets.set({ on: list === N.bullet_list });
-    tl.numbers.set({ on: list === N.ordered_list });
+    tl.list.set({ on: list === N.bullet_list || list === N.ordered_list, icon: list === N.ordered_list ? "listNumber" : "listBullet" });
     tl.checks.set({ on: list === N.check_list });
     const para = plainPara(s);
     tl.outdent.set({ disabled: list ? false : !(para && (para.attrs.indent as number) > 0) });

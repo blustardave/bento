@@ -332,7 +332,7 @@ export class App {
 
   newDoc() {
     this.untitled++;
-    const d = this.makeDoc(this.untitled === 1 ? "Untitled.bento" : `Untitled ${this.untitled}.bento`, null);
+    const d = this.makeDoc(this.untitled === 1 ? "Untitled numbers.bento" : `Untitled numbers ${this.untitled}.bento`, null);
     this.docs.push(d);
     this.activate(d);
   }
@@ -1078,6 +1078,8 @@ export class App {
       closeBtn.addEventListener("click", (e) => { e.stopPropagation(); this.closeDoc(d); });
       box.append(tab);
     }
+    // Tabs keep a readable width, so a long row scrolls: keep the open one in view.
+    box.querySelector<HTMLElement>(".tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
 
   /* ------------------------------ tab hover card ------------------------------ */
@@ -1111,9 +1113,10 @@ export class App {
     const path = book.path;
     const ext = (path ?? d.name).split(".").pop()!.toLowerCase();
     const page = this.isPage(d);
-    const kind = !path ? (page ? "New Words document" : "New Numbers document") : ext === "bento" ? (page ? "Bento Words" : "Bento Numbers") : ext === "csv" ? "CSV file" : ext === "tsv" || ext === "tab" ? "TSV file" : "Text file";
+    // Line 2 says what the file is: its type, and for a .bento which kind.
+    const kind = ext === "bento" ? (page ? ".bento (Words)" : ".bento (Numbers)") : `.${ext}`;
     const dir = path ? path.replace(/[\\/][^\\/]*$/, "").replace(/^(\/Users\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)(?=[\\/]|$)/, "~") : "";
-    const where = path ? `${kind} · ${dir || "/"}` : "Not saved yet";
+    const where = path ? `${kind} · ${dir || "/"}` : `${kind} · Not saved yet`;
     const header = d.freezeHeader && d.rows.length ? 1 : 0;
     const rows = Math.max(0, d.rows.length - header);
     const counts = page ? pageCounts((book.page as PageModel).doc) : null;
@@ -1124,7 +1127,7 @@ export class App {
     ].filter(Boolean).join(" · ");
     const size = book.bytes !== null && path ? fileSize(book.bytes) + (book.dirty ? " on disk · unsaved changes" : " on disk") : book.dirty ? "Unsaved changes" : "";
     const card = el("div", { class: "tab-card", role: "tooltip" },
-      el("div", { class: "top" }, el("div", { class: "t", text: d.name }), el("div", { class: "s", text: where, title: path ?? "" })),
+      el("div", { class: "top" }, el("div", { class: "t", text: tabName(d.name) }), el("div", { class: "s", text: where, title: path ?? "" })),
       el("div", { class: "row" }, msym(page ? PAGE_ICON : TABLE_ICON, 16), el("span", { text: stats })),
       size ? el("div", { class: "row" }, msym(DISK_ICON, 16), el("span", { text: size })) : null,
     );
